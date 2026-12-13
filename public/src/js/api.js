@@ -168,7 +168,7 @@ const Kuroto = {
 
   async episodes(anilistId) {
     try {
-      const res = await fetch(`${this.base}/api/watch/${anilistId}`);
+      const res = await fetch(`/api/watch/${anilistId}`);
       if (!res.ok) return null;
       return res.json();
     } catch { return null; }
@@ -176,7 +176,7 @@ const Kuroto = {
 
   async watch(anilistId, ep) {
     try {
-      const res = await fetch(`${this.base}/api/watch/${anilistId}/${ep}`);
+      const res = await fetch(`/api/watch/${anilistId}/${ep}`);
       if (!res.ok) return null;
       return res.json();
     } catch { return null; }
