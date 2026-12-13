@@ -1,0 +1,23 @@
+{
+  "name": "kuroverse",
+  "version": "1.0.0",
+  "description": "Anime browsing and streaming site. Catalog data comes from the public AniList API; streams come from a self-hosted [Anivexa API](https://github.com/walterwhite-69/Anivexa-API).",
+  "scripts": {
+    "dev": "wrangler pages dev",
+    "deploy": "wrangler pages deploy"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TeshunXD/Kuroverse.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/TeshunXD/Kuroverse/issues"
+  },
+  "homepage": "https://github.com/TeshunXD/Kuroverse#readme",
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  },
+  "private": true
+}
