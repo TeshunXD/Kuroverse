@@ -48,7 +48,13 @@
 .kp-frame iframe { width: 100%; height: 100%; border: 0; display: block; background: #000; }
 .kp:not(.is-native) .kp-stage video { visibility: hidden; }
 .kp:not(.is-embed) .kp-frame { display: none; }
-.kp.is-native:not(.ui):not(.is-paused) .kp-stage { cursor: none; }
+.kp.is-native:not(.ui):not(.is-paused) .kp-stage, .kp.is-linked:not(.ui):not(.is-paused) .kp-stage { cursor: none; }
+/* Linked embeds (MegaPlay) are driven entirely by our controls: the frame never takes input,
+   so its own control bar stays idle and hidden. */
+.kp.is-bridged .kp-frame { pointer-events: none; }
+.kp.is-bridged .kp-frame iframe { pointer-events: none; }
+.kp.needs-tap .kp-frame, .kp.needs-tap .kp-frame iframe { pointer-events: auto; }
+.kp.needs-tap .kp-bigplay { display: none !important; }
 
 /* ---- subtitles ---- */
 .kp-subs {
@@ -99,7 +105,7 @@
 }
 .kp-bigplay .material-symbols-rounded { font-size: 44px; }
 .kp-bigplay:hover { transform: scale(1.06); background: var(--accent); }
-.kp.is-native.is-paused .kp-bigplay { display: grid; }
+.kp.is-native.is-paused .kp-bigplay, .kp.is-linked.is-paused .kp-bigplay { display: grid; }
 
 .kp-flash {
   position: absolute; left: 50%; top: 50%; z-index: 5; transform: translate(-50%, -50%);
@@ -146,7 +152,13 @@
   padding: 48px 12px 8px; background: linear-gradient(to top, rgba(0,0,0,.88), rgba(0,0,0,.4) 60%, transparent);
   opacity: 0; pointer-events: none; transition: opacity .2s var(--ease);
 }
-.kp:not(.is-native) .kp-controls { display: none; }
+.kp:not(.is-native):not(.is-linked) .kp-controls { display: none; }
+/* When paused the embed shows its own bar at the bottom; ours sits on a solid band over it. */
+.kp.is-linked .kp-controls { background: linear-gradient(to top, #000 0, #000 70px, rgba(0,0,0,.55) 100px, transparent); padding-top: 56px; }
+.kp.is-linked [data-act="settings"], .kp.is-linked [data-act="cc"], .kp.is-linked [data-act="pip"], .kp.is-linked .kp-vol input { display: none; }
+.kp.is-linked .kp-buffered { display: none; }
+/* Our skip button covers the embed's own (unclickable) skip prompt, which shows at the same times. */
+.kp.is-linked .kp-skip { right: 12px; bottom: 64px; min-width: 124px; min-height: 56px; justify-content: center; background: rgb(14,14,16); }
 .kp.ui .kp-controls, .kp.is-paused .kp-controls { opacity: 1; }
 .kp.ui .kp-controls > *, .kp.is-paused .kp-controls > * { pointer-events: auto; }
 .kp-progress { position: relative; height: 20px; display: flex; align-items: center; cursor: pointer; touch-action: none; margin: 0 4px; }

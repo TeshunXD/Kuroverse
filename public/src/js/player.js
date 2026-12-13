@@ -19,6 +19,7 @@ const Player = (() => {
     unsupported: "Your browser can't play this stream",
     no_dub_audio: 'No English audio on this stream',
     flix_blocked: 'Same backend as the blocked HD streams',
+    embed_error: 'Its player reported a playback error',
     keyLoadError: 'Stream key is blocked upstream',
     keyLoadTimeOut: 'Stream key timed out',
     manifestLoadError: 'Stream is offline',
@@ -495,6 +496,17 @@ const Player = (() => {
   }
 
   // ---------- playback ----------
+  function parseMark(m) {
+    return m && Number.isFinite(+m.start) && Number.isFinite(+m.end) && +m.end > +m.start
+      ? { start: +m.start, end: +m.end, title: String(m.title || '') } : null;
+  }
+  // MegaPlay serves the same encode as the HD-1/HD-2 streams, so their intro/outro times line up with it.
+  function marksFor(lang) {
+    const src = S.servers.filter(x => x.kind === 'native' && x.lang === lang && x.payload)
+      .sort((a, b) => (/^HD-/i.test(b.name) ? 1 : 0) - (/^HD-/i.test(a.name) ? 1 : 0))[0];
+    return src ? { intro: parseMark(src.payload.intro), outro: parseMark(src.payload.outro) } : {};
+  }
+
   function play(server, opts = {}) {
     teardownPlayback();
     hideNextCard();
@@ -515,9 +527,7 @@ const Player = (() => {
     el.root.classList.add('is-native');
     el.root.classList.remove('is-embed');
     S.payload = s.payload;
-    const mark = m => m && Number.isFinite(+m.start) && Number.isFinite(+m.end) && +m.end > +m.start
-      ? { start: +m.start, end: +m.end, title: String(m.title || '') } : null;
-    S.marks = { intro: mark(s.payload.intro), outro: mark(s.payload.outro) };
+    S.marks = { intro: parseMark(s.payload.intro), outro: parseMark(s.payload.outro) };
     el.root.classList.toggle('has-marks', !!(S.marks.intro || S.marks.outro));
     setStatus('loading', `Loading episode ${S.ep}`, '');
     loadSubtitles(s.payload.subs, ptok);
@@ -592,8 +602,10 @@ const Player = (() => {
     el.root.classList.remove('is-native');
     el.root.classList.toggle('is-bridged', !!s.bridge);
     S.payload = null;
-    S.marks = {};
+    S.marks = s.bridge ? marksFor(s.lang) : {};
+    el.root.classList.toggle('has-marks', !!(S.marks.intro || S.marks.outro));
     S.embedReady = false;
+    S.embedMuted = false;
     S.embedPaused = false;
     S.pendingSeek = s.bridge && S.startAt > 5 ? S.startAt : 0;
     setStatus('loading', `Loading episode ${S.ep}`, '');
@@ -602,9 +614,8 @@ const Player = (() => {
     f.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media; screen-wake-lock';
     f.allowFullscreen = true;
     f.title = `${s.label} player`;
-    f.addEventListener('load', () => {
-      if (ptok === S.playToken) embedStarted();
-    });
+    // Linked players count as started once they report ready; others once the frame loads.
+    if (!s.bridge) f.addEventListener('load', () => { if (ptok === S.playToken) embedStarted(); });
     S.timers.startup = setTimeout(() => { if (ptok === S.playToken) fail(s, 'timeout'); }, 20000);
     el.frame.appendChild(f);
   }
@@ -653,7 +664,7 @@ const Player = (() => {
 
   function teardownPlayback() {
     S.playToken++;
-    ['startup', 'stall', 'resume'].forEach(clearTimer);
+    ['startup', 'stall', 'resume', 'tapthrough'].forEach(clearTimer);
     if (S.hls) {
       try { S.hls.destroy(); } catch {}
       S.hls = null;
@@ -678,9 +689,10 @@ const Player = (() => {
     S.embedTime = null;
     S.embedReady = false;
     S.pendingSeek = 0;
+    S.shownDur = null;
     S.scrub = null;
     if (el.root) {
-      el.root.classList.remove('is-native', 'is-embed', 'is-bridged', 'has-marks', 'is-paused', 'is-buffering');
+      el.root.classList.remove('is-native', 'is-embed', 'is-bridged', 'is-linked', 'needs-tap', 'has-marks', 'is-paused', 'is-buffering');
       el.skip.classList.remove('show');
       el.resume.classList.remove('show');
       el.subsTop.textContent = '';
@@ -1091,7 +1103,7 @@ const Player = (() => {
     const opt = x => `<button class="kp-src-opt is-${x === cur ? 'current' : x.health}" role="menuitemradio" aria-checked="${!auto && x === cur}" data-server="${x.id}">
         ${ic(!auto && x === cur ? 'radio_button_checked' : 'radio_button_unchecked')}
         <span class="kp-src-text"><b>${esc(x.label)}</b><small>${esc(status(x))}</small></span>
-        <span class="kp-src-kind">${x.kind === 'native' ? 'Full controls' : x.bridge ? 'Keyboard works' : 'Its own controls'}</span>
+        <span class="kp-src-kind">${x.kind === 'native' ? 'Full controls' : x.bridge ? 'Our controls' : 'Its own controls'}</span>
       </button>`;
     const usable = list.filter(x => x.health !== 'dead' && x.health !== 'failed').length;
     el.srcMenu.innerHTML = list.length ? `
@@ -1133,6 +1145,7 @@ const Player = (() => {
   }
 
   function renderVolume() {
+    if (linked()) { el.muteBtn.innerHTML = ic(S.embedMuted ? 'volume_off' : 'volume_up'); return; }
     const v = el.video;
     const level = v.muted ? 0 : v.volume;
     el.vol.value = level;
@@ -1141,16 +1154,17 @@ const Player = (() => {
   }
 
   function renderPlayState() {
-    const paused = el.video.paused;
+    const paused = mediaPaused();
+    S.shownPaused = paused;
     el.playBtn.innerHTML = ic(paused ? 'play_arrow' : 'pause');
-    el.root.classList.toggle('is-paused', paused && S.mode === 'native' && S.started);
+    el.root.classList.toggle('is-paused', paused && ((S.mode === 'native' && S.started) || linked()));
     if ('mediaSession' in navigator) {
       try { navigator.mediaSession.playbackState = paused ? 'paused' : 'playing'; } catch {}
     }
   }
 
   function renderChapters() {
-    const d = el.video.duration;
+    const d = mediaDur();
     if (!Number.isFinite(d) || d <= 0) { el.chapters.innerHTML = ''; return; }
     el.chapters.innerHTML = ['intro', 'outro'].map(k => {
       const m = S.marks[k];
@@ -1171,13 +1185,14 @@ const Player = (() => {
   }
 
   function updateSkip() {
-    const t = el.video.currentTime;
+    const t = mediaTime();
+    const lead = linked() ? 0 : 1;
     const { intro, outro } = S.marks;
     let target = null, text = '';
-    if (intro && t >= intro.start && t < intro.end - 1) {
+    if (intro && t >= intro.start && t < intro.end - lead) {
       if (Store.prefs.autoSkipIntro && !S.skipped.intro) { S.skipped.intro = true; seekTo(intro.end); flash('fast_forward', 'Skipped intro'); return; }
       target = intro.end; text = 'Skip intro';
-    } else if (outro && t >= outro.start && t < outro.end - 1) {
+    } else if (outro && t >= outro.start && t < outro.end - lead) {
       if (Store.prefs.autoSkipOutro && !S.skipped.outro) { S.skipped.outro = true; seekTo(outro.end); flash('fast_forward', 'Skipped outro'); return; }
       target = outro.end; text = 'Skip outro';
     }
@@ -1189,9 +1204,14 @@ const Player = (() => {
   function loop() {
     if (!S.open) { S.raf = 0; return; }
     S.raf = requestAnimationFrame(loop);
-    if (S.mode !== 'native') return;
-    const v = el.video, d = v.duration;
-    const t = S.scrub != null ? S.scrub : v.currentTime;
+    const isLinked = linked();
+    if (S.mode !== 'native' && !isLinked) return;
+    const v = el.video, d = mediaDur();
+    const t = S.scrub != null ? S.scrub : mediaTime();
+    if (isLinked) {
+      if (mediaPaused() !== S.shownPaused) renderPlayState();
+      if (Number.isFinite(d) && d !== S.shownDur) { S.shownDur = d; el.dur.textContent = fmt(d); renderChapters(); }
+    }
     if (Number.isFinite(d) && d > 0) {
       const pct = Math.min(100, t / d * 100);
       el.played.style.width = pct + '%';
@@ -1202,7 +1222,7 @@ const Player = (() => {
       S.lastSec = sec;
       el.cur.textContent = fmt(t);
     }
-    renderSubs(v.currentTime);
+    if (!isLinked) renderSubs(v.currentTime);
   }
 
   function startLoop() {
@@ -1311,13 +1331,34 @@ const Player = (() => {
   }
   // Paused if we asked for it, or if the host has stopped reporting progress (paused from its own controls).
   function embedPaused() { return S.embedPaused || Date.now() - (S.embedTick || 0) > 2000; }
+  function linked() { return bridged(); }
+  // Some phones only let a video start from a tap inside its own frame. If our play command
+  // doesn't get it moving, let taps through to the frame until it plays.
+  function watchStart() {
+    clearTimer('tapthrough');
+    const ptok = S.playToken, since = Date.now();
+    S.timers.tapthrough = setTimeout(() => {
+      if (ptok !== S.playToken || !linked() || S.embedPaused || (S.embedTick || 0) > since) return;
+      el.root.classList.add('needs-tap');
+      flash('touch_app', 'Tap the video to start');
+    }, 3000);
+  }
+  function mediaTime() { return S.mode === 'native' ? el.video.currentTime : (S.embedTime?.t || 0); }
+  function mediaDur() { return S.mode === 'native' ? el.video.duration : (S.embedTime?.d || NaN); }
+  function mediaPaused() { return S.mode === 'native' ? el.video.paused : linked() ? embedPaused() : false; }
   function currentTime() {
     if (S.mode === 'native' && S.started) return el.video.currentTime || 0;
     if (S.mode === 'embed' && S.embedTime) return S.embedTime.t || 0;
     return 0;
   }
   function toggleMute() {
-    if (bridged()) { sendEmbed({ cmd: 'MUTE' }); flash('volume_mute', 'Mute'); return; }
+    if (bridged()) {
+      sendEmbed({ cmd: 'MUTE' });
+      S.embedMuted = !S.embedMuted;
+      flash(S.embedMuted ? 'volume_off' : 'volume_up');
+      renderVolume();
+      return;
+    }
     if (S.mode !== 'native') return;
     el.video.muted = !el.video.muted;
     flash(el.video.muted ? 'volume_off' : 'volume_up');
@@ -1331,7 +1372,9 @@ const Player = (() => {
       S.embedToggledAt = Date.now();
       if (!S.embedPaused) S.embedTick = Date.now();
       flash(S.embedPaused ? 'pause' : 'play_arrow');
-      if (S.embedPaused) saveProgressNow();
+      if (S.embedPaused) saveProgressNow(); else watchStart();
+      renderPlayState();
+      showUI();
       return;
     }
     if (S.mode !== 'native' || !S.started) return;
@@ -1415,7 +1458,7 @@ const Player = (() => {
     clearTimer('hide');
     S.timers.hide = setTimeout(() => {
       const v = el.video;
-      if (S.menu || v.paused || S.scrub != null || el.controls.matches(':hover')) { showUI(); return; }
+      if (S.menu || mediaPaused() || S.scrub != null || el.controls.matches(':hover')) { showUI(); return; }
       el.root.classList.remove('ui');
     }, 2800);
   }
@@ -1469,7 +1512,7 @@ const Player = (() => {
 
     el.stage.addEventListener('pointerdown', e => { S.pointerType = e.pointerType || 'mouse'; }, true);
     el.stage.addEventListener('click', e => {
-      if (S.mode !== 'native' || e.target.closest('.kp-controls, .kp-menu, .kp-skip, .kp-next, .kp-resume, .kp-status, .kp-bigplay, .kp-keys')) return;
+      if ((S.mode !== 'native' && !linked()) || e.target.closest('.kp-controls, .kp-menu, .kp-skip, .kp-next, .kp-resume, .kp-status, .kp-bigplay, .kp-keys')) return;
       if (S.menu) { closeMenu(); return; }
       if (S.pointerType === 'touch') {
         const now = Date.now();
@@ -1489,13 +1532,14 @@ const Player = (() => {
       toggleFullscreen();
     });
     el.stage.addEventListener('mousemove', showUI);
-    el.stage.addEventListener('mouseleave', () => { if (!el.video.paused && !S.menu) el.root.classList.remove('ui'); });
+    el.stage.addEventListener('mouseleave', () => { if (!mediaPaused() && !S.menu) el.root.classList.remove('ui'); });
 
     // progress scrubbing
     const posToTime = clientX => {
       const r = el.progress.getBoundingClientRect();
       const x = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
-      return { x, t: x * (v.duration || 0) };
+      const d = mediaDur();
+      return { x, t: x * (Number.isFinite(d) ? d : 0) };
     };
     const tipAt = (clientX) => {
       const { x, t } = posToTime(clientX);
@@ -1504,7 +1548,7 @@ const Player = (() => {
       el.tip.style.left = `${x * 100}%`;
     };
     el.progress.addEventListener('pointerdown', e => {
-      if (S.mode !== 'native' || !Number.isFinite(v.duration)) return;
+      if ((S.mode !== 'native' && !linked()) || !(mediaDur() > 0)) return;
       el.progress.setPointerCapture(e.pointerId);
       S.scrub = posToTime(e.clientX).t;
       el.progress.classList.add('scrubbing');
@@ -1641,8 +1685,17 @@ const Player = (() => {
     const p = d.data && typeof d.data === 'object' ? { ...d, ...d.data } : d;
     const ev = String(p.event || p.type || p.action || '').toLowerCase();
     if (ev === 'player_ready') {
+      if (S.embedReady || !S.current?.bridge) return;
       S.embedReady = true;
+      S.embedTick = Date.now();
+      el.root.classList.add('is-linked');
+      const { intro, outro } = S.marks;
+      // Give MegaPlay the same intro/outro times so its own skip prompt matches ours (ours sits over it).
+      if (intro || outro) sendEmbed({ cmd: 'SKP_DATA', value: { intro: intro ? [intro.start, intro.end] : null, outro: outro ? [outro.start, outro.end] : null }, auto: false });
       embedStarted();
+      renderVolume();
+      renderPlayState();
+      showUI();
       if (S.current?.bridge && S.pendingSeek > 0) {
         const at = S.pendingSeek;
         S.pendingSeek = 0;
@@ -1658,13 +1711,16 @@ const Player = (() => {
       S.embedTime = { t, d: dur };
       if (ev === 'time') {
         const moved = prevT && Math.abs(t - prevT.t) > 0.2;
-        if (moved) S.embedTick = Date.now();
+        if (moved) { S.embedTick = Date.now(); el.root.classList.remove('needs-tap'); }
         if (moved && Date.now() - (S.embedToggledAt || 0) > 1500) S.embedPaused = false;
         embedStarted();
+        if (linked()) updateSkip();
       }
       if (S.ended && t < dur - 2) { S.ended = false; hideNextCard(); }
       if (Date.now() - S.lastSave > 5000) saveProgressNow();
     }
+    if (ev === 'error' && S.current?.bridge) { fail(S.current, 'embed_error'); return; }
+    if (ev === 'seek_done' && S.embedTime && Number.isFinite(+p.value)) S.embedTime = { t: +p.value, d: S.embedTime.d };
     if (ev === 'pause') { S.embedPaused = true; saveProgressNow(); }
     if (/^(ended|complete|completed|finish|finished|video_ended|end)$/.test(ev)) { S.embedPaused = true; onEnded(); }
   }
@@ -1711,8 +1767,8 @@ const Player = (() => {
       case 't': case 'T': toggleTheater(); break;
       case 'i': case 'I': togglePip(); break;
       case '?': toggleKeys(); break;
-      case '<': case ',': if (native && e.shiftKey || k === '<') { const i = RATES.indexOf(el.video.playbackRate); if (i > 0) setRate(RATES[i - 1]); } else handled = false; break;
-      case '>': case '.': if (native && e.shiftKey || k === '>') { const i = RATES.indexOf(el.video.playbackRate); if (i >= 0 && i < RATES.length - 1) setRate(RATES[i + 1]); } else handled = false; break;
+      case '<': case ',': if (native && (e.shiftKey || k === '<')) { const i = RATES.indexOf(el.video.playbackRate); if (i > 0) setRate(RATES[i - 1]); } else handled = false; break;
+      case '>': case '.': if (native && (e.shiftKey || k === '>')) { const i = RATES.indexOf(el.video.playbackRate); if (i >= 0 && i < RATES.length - 1) setRate(RATES[i + 1]); } else handled = false; break;
       default:
         if (/^[0-9]$/.test(k) && native) seekTo(el.video.duration * (+k / 10));
         else if (/^[0-9]$/.test(k) && bridged() && S.embedTime) seekTo(S.embedTime.d * (+k / 10));
