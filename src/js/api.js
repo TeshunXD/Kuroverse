@@ -160,38 +160,26 @@ const AL = {
   }
 };
 
-// Anivexa streaming API
-const Anivexa = {
-  // A saved URL wins; otherwise use the Pages Function proxy at /api when served over http(s)
-  get url() {
-    let saved = '';
-    try { saved = localStorage.getItem('kv_anivexa_url') || ''; } catch {}
-    if (saved) return saved;
-    return /^https?:$/.test(location.protocol) && !location.hostname.endsWith('claude.ai') && !location.hostname.endsWith('claudeusercontent.com') ? '/api' : '';
+// Kuroto streaming API
+const Kuroto = {
+  base: 'https://kuroto.vercel.app',
+
+  get available() { return true; },
+
+  async episodes(anilistId) {
+    try {
+      const res = await fetch(`${this.base}/api/watch/${anilistId}`);
+      if (!res.ok) return null;
+      return res.json();
+    } catch { return null; }
   },
 
-  get available() { return !!this.url; },
-
-  async episodes(anilistId, providers) {
-    if (!this.available) return null;
-    const path = providers ? `/episodes/${providers.join('/')}/${anilistId}` : `/episodes/${anilistId}`;
-    const res = await fetch(this.url + path);
-    if (!res.ok) return null;
-    return res.json();
-  },
-
-  async watch(provider, anilistId, audio, epId) {
-    if (!this.available) return null;
-    const res = await fetch(`${this.url}/watch/${provider}/${anilistId}/${audio}/${epId}`);
-    if (!res.ok) return null;
-    return res.json();
-  },
-
-  async map(anilistId) {
-    if (!this.available) return null;
-    const res = await fetch(`${this.url}/map/${anilistId}`);
-    if (!res.ok) return null;
-    return res.json();
+  async watch(anilistId, ep) {
+    try {
+      const res = await fetch(`${this.base}/api/watch/${anilistId}/${ep}`);
+      if (!res.ok) return null;
+      return res.json();
+    } catch { return null; }
   }
 };
 
