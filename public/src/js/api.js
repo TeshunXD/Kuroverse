@@ -3,12 +3,18 @@ const ANILIST_URL = 'https://graphql.anilist.co';
 
 
 const AL = {
-  async query(query, variables = {}) {
+  async query(query, variables = {}, attempt = 0) {
     const res = await fetch(ANILIST_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify({ query, variables })
     });
+    // Rate limited: wait as long as AniList asks (up to 15s), then try again, twice at most.
+    if (res.status === 429 && attempt < 2) {
+      const wait = Math.min(15, Math.max(1, Number(res.headers.get('Retry-After')) || 3 * (attempt + 1)));
+      await new Promise(r => setTimeout(r, wait * 1000));
+      return this.query(query, variables, attempt + 1);
+    }
     if (!res.ok) throw new Error(`AniList ${res.status}`);
     const json = await res.json();
     if (json.errors) throw new Error(json.errors[0].message);
