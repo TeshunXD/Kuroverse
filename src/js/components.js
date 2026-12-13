@@ -254,7 +254,7 @@ async function launchPlayer(anilistId, ep = 1) {
           screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources available for this title</p></div>`;
         }
       } else {
-        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources found</p></div>`;
+        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>Couldn't reach the Anivexa API</p><button class="btn btn-glass btn-sm" onclick="configAnivexa()"><span class="material-symbols-rounded">settings</span> Configure API</button></div>`;
         sources.innerHTML = '';
       }
     } else {
@@ -272,21 +272,71 @@ async function launchPlayer(anilistId, ep = 1) {
   }
 }
 
+let hlsInstance = null;
+
+function destroyHls() {
+  if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
+}
+
+function pickStream(data) {
+  const list = data?.sources || data?.streams || data?.data?.sources || [];
+  if (Array.isArray(list) && list.length) {
+    const s = list.find(x => x.isM3U8 || x.type === 'hls' || /\.m3u8/.test(x.url || x.file || '')) || list[0];
+    return { url: s.url || s.file, hls: !!(s.isM3U8 || s.type === 'hls' || /\.m3u8/.test(s.url || s.file || '')) };
+  }
+  const direct = data?.url || data?.stream || data?.hls || data?.m3u8;
+  if (direct) return { url: direct, hls: /\.m3u8/.test(direct) || !!data?.hls || !!data?.m3u8 };
+  return null;
+}
+
+function pickSubs(data) {
+  const subs = data?.subtitles || data?.tracks || [];
+  return Array.isArray(subs) ? subs.filter(t => (t.url || t.file) && (!t.kind || /caption|subtitle/i.test(t.kind))) : [];
+}
+
+function playStream(screen, stream, subs) {
+  destroyHls();
+  const video = document.createElement('video');
+  video.controls = true; video.autoplay = true; video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+  subs.forEach((t, i) => {
+    const tr = document.createElement('track');
+    tr.kind = 'subtitles'; tr.src = t.url || t.file;
+    tr.label = t.lang || t.label || `Sub ${i + 1}`;
+    if (i === 0 || t.default) tr.default = true;
+    video.appendChild(tr);
+  });
+  screen.innerHTML = '';
+  screen.appendChild(video);
+
+  if (stream.hls && window.Hls && Hls.isSupported()) {
+    hlsInstance = new Hls({ enableWorker: true });
+    hlsInstance.loadSource(stream.url);
+    hlsInstance.attachMedia(video);
+    hlsInstance.on(Hls.Events.ERROR, (_, d) => {
+      if (d.fatal) {
+        destroyHls();
+        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--hot)">error</span><p>This source failed to play. Try another source.</p></div>`;
+      }
+    });
+  } else {
+    video.src = stream.url; // Safari plays HLS natively; MP4 works everywhere
+  }
+}
+
 async function loadSource(provider, anilistId, ep) {
   const screen = document.getElementById('playerScreen');
+  destroyHls();
+  screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">hourglass_top</span><p>Loading ${provider}...</p></div>`;
   try {
     const data = await Anivexa.watch(provider, anilistId, 'sub', `${provider}-${ep}`);
-    if (data?.sources?.length) {
-      const src = data.sources[0];
-      if (src.type === 'hls' || src.url?.includes('.m3u8')) {
-        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--teal)">stream</span><p>HLS stream ready — use an HLS player extension</p><a href="${src.url}" target="_blank" class="btn btn-glass btn-sm" style="margin-top:8px">Open Stream</a></div>`;
-      } else if (src.url) {
-        screen.innerHTML = `<video controls autoplay src="${src.url}" style="width:100%;height:100%"></video>`;
-      }
+    const stream = pickStream(data);
+    if (stream?.url) {
+      playStream(screen, stream, pickSubs(data));
     } else if (data?.embed) {
-      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--accent)">link</span><p>Embed source available</p><a href="${data.embed}" target="_blank" class="btn btn-glass btn-sm" style="margin-top:8px">Open Player</a></div>`;
+      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--accent)">link</span><p>This source only offers an external player</p><a href="${data.embed}" target="_blank" rel="noopener" class="btn btn-glass btn-sm" style="margin-top:8px">Open Player</a></div>`;
     } else {
-      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No stream found for this episode</p></div>`;
+      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No stream found for this episode. Try another source.</p></div>`;
     }
   } catch {
     screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--hot)">error</span><p>Failed to load source</p></div>`;
@@ -300,17 +350,33 @@ async function switchSource(provider, anilistId, ep, btn) {
 }
 
 function closePlayer() {
+  destroyHls();
+  document.getElementById('playerScreen').innerHTML = '';
   document.getElementById('playerOverlay').classList.remove('open');
   document.body.style.overflow = '';
 }
 
 function configAnivexa() {
-  const url = prompt('Enter your Anivexa API URL (e.g. https://your-api.example.com):');
-  if (url !== null) {
-    const clean = url.replace(/\/+$/, '');
-    try { localStorage.setItem('kv_anivexa_url', clean); } catch {}
-    toast(clean ? 'Anivexa API configured!' : 'Anivexa API cleared');
-  }
+  const screen = document.getElementById('playerScreen');
+  let current = '';
+  try { current = localStorage.getItem('kv_anivexa_url') || ''; } catch {}
+  screen.innerHTML = `<form class="player-placeholder" id="apiForm" style="width:min(420px,90%)">
+    <span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">settings</span>
+    <label for="apiUrl" style="font-size:14px">Anivexa API URL</label>
+    <input id="apiUrl" type="url" placeholder="https://your-anivexa.example.com" value="${current}"
+      style="width:100%;padding:10px 14px;background:var(--bg-2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-0);font:400 14px var(--font)">
+    <div style="display:flex;gap:8px">
+      <button type="submit" class="btn btn-accent btn-sm">Save</button>
+      <button type="button" class="btn btn-glass btn-sm" id="apiClear">Clear</button>
+    </div>
+  </form>`;
+  const save = val => {
+    const clean = val.trim().replace(/\/+$/, '');
+    try { clean ? localStorage.setItem('kv_anivexa_url', clean) : localStorage.removeItem('kv_anivexa_url'); } catch {}
+    toast(clean ? 'Anivexa API saved. Pick an episode to play.' : 'Anivexa API cleared');
+  };
+  document.getElementById('apiForm').addEventListener('submit', e => { e.preventDefault(); save(document.getElementById('apiUrl').value); });
+  document.getElementById('apiClear').addEventListener('click', () => { document.getElementById('apiUrl').value = ''; save(''); });
 }
 
 // Utils

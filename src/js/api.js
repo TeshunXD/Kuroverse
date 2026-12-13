@@ -1,8 +1,6 @@
 // AniList GraphQL API + Anivexa streaming API integration
 const ANILIST_URL = 'https://graphql.anilist.co';
 
-// Set your Anivexa API base URL here (self-hosted)
-const ANIVEXA_URL = localStorage.getItem('kv_anivexa_url') || '';
 
 const AL = {
   async query(query, variables = {}) {
@@ -164,7 +162,13 @@ const AL = {
 
 // Anivexa streaming API
 const Anivexa = {
-  get url() { return localStorage.getItem('kv_anivexa_url') || ''; },
+  // A saved URL wins; otherwise use the Pages Function proxy at /api when served over http(s)
+  get url() {
+    let saved = '';
+    try { saved = localStorage.getItem('kv_anivexa_url') || ''; } catch {}
+    if (saved) return saved;
+    return /^https?:$/.test(location.protocol) && !location.hostname.endsWith('claude.ai') && !location.hostname.endsWith('claudeusercontent.com') ? '/api' : '';
+  },
 
   get available() { return !!this.url; },
 
