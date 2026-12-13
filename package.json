@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "description": "Anime browsing and streaming site. Catalog data comes from the public AniList API; streams come from a self-hosted [Anivexa API](https://github.com/walterwhite-69/Anivexa-API).",
   "scripts": {
-    "dev": "wrangler pages dev",
-    "deploy": "wrangler pages deploy"
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "repository": {
     "type": "git",
