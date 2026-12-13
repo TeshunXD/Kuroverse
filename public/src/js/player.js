@@ -612,7 +612,7 @@ const Player = (() => {
     setStatus('loading', `Loading ${s.label}`, 'Embedded server');
     const f = document.createElement('iframe');
     f.src = s.url;
-    f.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
+    f.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media; screen-wake-lock';
     f.allowFullscreen = true;
     f.title = `${s.label} player`;
     f.addEventListener('load', () => {
