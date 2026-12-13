@@ -70,6 +70,7 @@ const Store = {
     const entry = all[animeId] || { eps: {} };
     entry.ep = ep;
     entry.at = Date.now();
+    delete entry.hidden;
     entry.eps[ep] = { t: Math.round(t), d: Math.round(d) };
     all[animeId] = entry;
     const ids = Object.keys(all);
@@ -87,26 +88,106 @@ const Store = {
     return this.progress[animeId]?.ep || null;
   },
 
-  // Simple memory cache for API responses
-  _cache: new Map(),
-  _cacheTTL: 5 * 60 * 1000,
+  // Hide a title from Continue Watching without deleting its history.
+  hideContinue(animeId) {
+    const e = this.progress[animeId];
+    if (!e) return;
+    e.hidden = true;
+    this._saveProgress();
+  },
 
-  async cached(key, fn) {
-    const c = this._cache.get(key);
-    if (c && Date.now() - c.t < this._cacheTTL) return c.data;
-    const data = await fn();
-    this._cache.set(key, { data, t: Date.now() });
-    return data;
-  }
+  removeProgress(animeId) {
+    delete this.progress[animeId];
+    this._saveProgress();
+  },
+
+  clearProgress() {
+    this._progress = {};
+    this._saveProgress();
+  },
+
+  _saveProgress() {
+    try { localStorage.setItem('kv_progress', JSON.stringify(this._progress || {})); } catch {}
+  },
+
+  // Fraction watched of one episode (0..1), or null if never started.
+  epFraction(animeId, ep) {
+    const p = this.epProgress(animeId, ep);
+    return p && p.d > 0 ? Math.min(1, p.t / p.d) : null;
+  },
+
+  // Search history (most recent first)
+  get searches() {
+    try { return JSON.parse(localStorage.getItem('kv_searches') || '[]') || []; } catch { return []; }
+  },
+
+  addSearch(q) {
+    q = String(q || '').trim();
+    if (q.length < 2) return;
+    const list = [q, ...this.searches.filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 10);
+    try { localStorage.setItem('kv_searches', JSON.stringify(list)); } catch {}
+  },
+
+  removeSearch(q) {
+    try { localStorage.setItem('kv_searches', JSON.stringify(this.searches.filter(x => x !== q))); } catch {}
+  },
+
+  clearSearches() {
+    try { localStorage.removeItem('kv_searches'); } catch {}
+  },
+
+  // Site settings
+  _settings: null,
+  settingDefaults: { accent: 'peach', stars: true },
+
+  get settings() {
+    if (!this._settings) {
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem('kv_settings') || '{}') || {}; } catch {}
+      this._settings = { ...this.settingDefaults, ...saved };
+    }
+    return this._settings;
+  },
+
+  setSetting(key, value) {
+    this.settings[key] = value;
+    try { localStorage.setItem('kv_settings', JSON.stringify(this._settings)); } catch {}
+  },
+
+  // Response cache: memory first, then sessionStorage so reloads stay fast.
+  _cache: new Map(),
+  _cacheTTL: 10 * 60 * 1000,
+
+  async cached(key, fn, ttl = this._cacheTTL) {
+    const now = Date.now();
+    let c = this._cache.get(key);
+    if (!c) {
+      try {
+        const raw = sessionStorage.getItem('kvc:' + key);
+        if (raw) { c = JSON.parse(raw); this._cache.set(key, c); }
+      } catch {}
+    }
+    if (c && now - c.t < ttl) return c.data;
+    if (this._pending.has(key)) return this._pending.get(key);
+    const p = (async () => {
+      const data = await fn();
+      if (data != null) {
+        const entry = { data, t: Date.now() };
+        this._cache.set(key, entry);
+        try { sessionStorage.setItem('kvc:' + key, JSON.stringify(entry)); } catch {}
+      }
+      return data;
+    })();
+    this._pending.set(key, p);
+    try { return await p; } finally { this._pending.delete(key); }
+  },
+  _pending: new Map()
 };
 
 function updateWlBadge() {
-  const badge = document.getElementById('wlBadge');
   const n = Store.watchlist.length;
-  if (n > 0) {
-    badge.textContent = n > 9 ? '9+' : n;
-    badge.classList.add('show');
-  } else {
-    badge.classList.remove('show');
-  }
+  document.querySelectorAll('[data-wl-count]').forEach(b => {
+    b.textContent = n > 99 ? '99+' : n;
+    b.hidden = n === 0;
+  });
 }

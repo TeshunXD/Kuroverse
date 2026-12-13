@@ -253,6 +253,7 @@ const Player = (() => {
       el.root.classList.toggle('kp-theater', !!Store.prefs.theater);
       syncToggles();
       startLoop();
+      document.dispatchEvent(new CustomEvent('player:open'));
     }
 
     renderHeader();
@@ -326,6 +327,7 @@ const Player = (() => {
     if ('mediaSession' in navigator) {
       try { navigator.mediaSession.metadata = null; } catch {}
     }
+    document.dispatchEvent(new CustomEvent('player:close'));
   }
 
   function escape() {
@@ -338,21 +340,7 @@ const Player = (() => {
   // ---------- data ----------
   async function loadEpisodes(animeId) {
     if (epCache.has(animeId)) return epCache.get(animeId);
-    const data = await Kuroto.episodes(animeId);
-    const raw = Array.isArray(data?.episodes) ? data.episodes : [];
-    const byNum = new Map();
-    for (const e of raw) {
-      const n = Number(e?.number);
-      if (!Number.isFinite(n) || n <= 0 || byNum.has(n)) continue;
-      byNum.set(n, {
-        number: n,
-        title: typeof e.title === 'string' ? e.title : '',
-        thumbnail: typeof e.thumbnail === 'string' && /^https:\/\//.test(e.thumbnail) ? e.thumbnail : '',
-        filler: !!e.filler, recap: !!e.recap,
-        airDate: typeof e.airDate === 'string' ? e.airDate : '',
-      });
-    }
-    const list = [...byNum.values()].sort((a, b) => a.number - b.number);
+    const list = Kuroto.normalizeEpisodes(await Kuroto.episodes(animeId));
     if (list.length) epCache.set(animeId, list);
     return list;
   }

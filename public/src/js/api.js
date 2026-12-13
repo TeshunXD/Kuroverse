@@ -42,11 +42,129 @@ const AL = {
       nodes { name { full } image { medium } }
     }
     relations {
-      edges { relationType node { id title { romaji } format type coverImage { large } } }
+      edges { relationType node { id title { romaji english } format type status seasonYear averageScore episodes coverImage { large color } } }
     }
+    recommendations(sort: RATING_DESC, perPage: 18) {
+      nodes { mediaRecommendation { id title { romaji english native } coverImage { large color } format seasonYear averageScore episodes status isAdult nextAiringEpisode { episode airingAt timeUntilAiring } } }
+    }
+    synonyms
     trailer { id site }
     isAdult
   `,
+
+  // Lighter field set for cards and lists.
+  cardFields: `
+    id
+    title { romaji english native }
+    coverImage { extraLarge large color }
+    bannerImage
+    genres
+    averageScore
+    popularity
+    episodes
+    duration
+    status
+    season
+    seasonYear
+    format
+    isAdult
+    nextAiringEpisode { airingAt episode timeUntilAiring }
+  `,
+
+  // Everything the home page needs, in one request.
+  async home() {
+    const now = Math.floor(Date.now() / 1000);
+    const season = getCurrentSeason(), year = new Date().getFullYear();
+    const order = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
+    const ni = (order.indexOf(season) + 1) % 4;
+    const nextSeason = order[ni], nextYear = ni === 0 ? year + 1 : year;
+    const f = this.cardFields;
+    const data = await this.query(`
+      query ($season: MediaSeason, $year: Int, $nextSeason: MediaSeason, $nextYear: Int, $now: Int, $weekAgo: Int) {
+        trending: Page(perPage: 20) { media(sort: TRENDING_DESC, type: ANIME, isAdult: false) { ${f} description studios(isMain: true) { nodes { name } } } }
+        season: Page(perPage: 20) { media(season: $season, seasonYear: $year, sort: POPULARITY_DESC, type: ANIME, isAdult: false) { ${f} } }
+        next: Page(perPage: 20) { media(season: $nextSeason, seasonYear: $nextYear, sort: POPULARITY_DESC, type: ANIME, isAdult: false) { ${f} } }
+        popular: Page(perPage: 20) { media(sort: POPULARITY_DESC, type: ANIME, isAdult: false) { ${f} } }
+        top: Page(perPage: 20) { media(seasonYear: $year, sort: SCORE_DESC, type: ANIME, isAdult: false, popularity_greater: 2000) { ${f} } }
+        recent: Page(perPage: 50) { airingSchedules(airingAt_greater: $weekAgo, airingAt_lesser: $now, sort: TIME_DESC) { episode airingAt media { ${f} } } }
+      }`, { season, year, nextSeason, nextYear, now, weekAgo: now - 7 * 86400 });
+    const seen = new Set();
+    const recent = data.recent.airingSchedules.filter(a => {
+      if (!a.media || a.media.isAdult || seen.has(a.media.id)) return false;
+      seen.add(a.media.id);
+      return true;
+    }).slice(0, 20);
+    return {
+      trending: data.trending.media, season: data.season.media, next: data.next.media,
+      popular: data.popular.media, top: data.top.media, recent,
+      labels: { season: `${cap(season)} ${year}`, next: `${cap(nextSeason)} ${nextYear}`, year }
+    };
+  },
+
+  // Media for the user's own lists plus recommendations from one title.
+  async personal(ids, recFrom) {
+    const f = this.cardFields;
+    const data = await this.query(`
+      query ($ids: [Int], $rec: Int, $hasRec: Boolean!) {
+        list: Page(perPage: 50) { media(id_in: $ids, type: ANIME) { ${f} } }
+        rec: Media(id: $rec) @include(if: $hasRec) {
+          id title { romaji english }
+          recommendations(sort: RATING_DESC, perPage: 20) { nodes { mediaRecommendation { ${f} } } }
+        }
+      }`, { ids: ids.length ? ids : [0], rec: recFrom || 0, hasRec: !!recFrom });
+    const recs = (data.rec?.recommendations?.nodes || []).map(n => n.mediaRecommendation).filter(m => m && !m.isAdult);
+    return { list: data.list.media, rec: data.rec ? { source: data.rec, media: recs } : null };
+  },
+
+  async browse(opts = {}, page = 1, perPage = 30) {
+    const v = {
+      page, perPage,
+      search: opts.q || undefined,
+      genres: opts.genres?.length ? opts.genres : undefined,
+      year: opts.year ? Number(opts.year) : undefined,
+      season: opts.season || undefined,
+      format: opts.format ? [opts.format] : undefined,
+      status: opts.status || undefined,
+      sort: [opts.sort || (opts.q ? 'SEARCH_MATCH' : 'POPULARITY_DESC')]
+    };
+    const data = await this.query(`
+      query ($page: Int, $perPage: Int, $search: String, $genres: [String], $year: Int, $season: MediaSeason, $format: [MediaFormat], $status: MediaStatus, $sort: [MediaSort]) {
+        Page(page: $page, perPage: $perPage) {
+          pageInfo { hasNextPage total }
+          media(search: $search, genre_in: $genres, seasonYear: $year, season: $season, format_in: $format, status: $status, sort: $sort, type: ANIME, isAdult: false) { ${this.cardFields} }
+        }
+      }`, v);
+    return data.Page;
+  },
+
+  async schedule(from, to) {
+    const out = [];
+    for (let page = 1; page <= 6; page++) {
+      const data = await this.query(`
+        query ($page: Int, $from: Int, $to: Int) {
+          Page(page: $page, perPage: 50) {
+            pageInfo { hasNextPage }
+            airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) { id episode airingAt media { ${this.cardFields} } }
+          }
+        }`, { page, from, to });
+      out.push(...data.Page.airingSchedules.filter(a => a.media && !a.media.isAdult));
+      if (!data.Page.pageInfo.hasNextPage) break;
+    }
+    return out;
+  },
+
+  async genreCovers(genres) {
+    // Several candidates per genre, so each tile can show a different show.
+    const parts = genres.map((g, i) => `g${i}: Page(perPage: 8) { media(genre: ${JSON.stringify(g)}, sort: POPULARITY_DESC, type: ANIME, isAdult: false) { id bannerImage coverImage { large color } } }`);
+    const data = await this.query(`query { ${parts.join('\n')} }`);
+    const used = new Set();
+    return genres.map((g, i) => {
+      const list = (data[`g${i}`]?.media || []).filter(m => m.bannerImage);
+      const pick = list.find(m => !used.has(m.id)) || list[0] || null;
+      if (pick) used.add(pick.id);
+      return { genre: g, media: pick };
+    });
+  },
 
   async trending(page = 1, perPage = 20) {
     const data = await this.query(`
@@ -191,6 +309,29 @@ const Kuroto = {
     return this.getJSON(`/api/watch/${anilistId}/${ep}`);
   },
 
+  // Episode list -> [{ number, title, thumbnail, filler, recap, airDate }], one per number.
+  // Kuroto's list comes from TVDB. When it holds a main season plus specials, the first
+  // entry for each number is the main episode. When TVDB numbers every arc from 1 again
+  // (long runners like One Piece), titles can't be matched to absolute numbers, so none are used.
+  normalizeEpisodes(data) {
+    const raw = Array.isArray(data?.episodes) ? data.episodes : [];
+    const ones = raw.filter(e => Number(e?.number) === 1).length;
+    if (ones > 2) return [];
+    const byNum = new Map();
+    for (const e of raw) {
+      const n = Number(e?.number);
+      if (!Number.isInteger(n) || n <= 0 || byNum.has(n)) continue;
+      byNum.set(n, {
+        number: n,
+        title: typeof e.title === 'string' ? e.title : '',
+        thumbnail: typeof e.thumbnail === 'string' && /^https:\/\//.test(e.thumbnail) ? e.thumbnail : '',
+        filler: !!e.filler, recap: !!e.recap,
+        airDate: typeof e.airDate === 'string' ? e.airDate : ''
+      });
+    }
+    return [...byNum.values()].sort((a, b) => a.number - b.number);
+  },
+
   // "/e/<base64url json>" -> { stream, subs, intro, outro, ... }
   decode(src) {
     const m = /^\/e\/([^/?#]+)/.exec(src || '');
@@ -208,6 +349,16 @@ const Kuroto = {
 };
 
 // Helpers
+const GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Ecchi', 'Fantasy', 'Horror', 'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life', 'Sports', 'Supernatural', 'Thriller'];
+
+function cap(s) {
+  return s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ') : '';
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 function getCurrentSeason() {
   const m = new Date().getMonth();
   if (m < 3) return 'WINTER';

@@ -1,225 +1,160 @@
-// UI component renderers
+// Shared UI pieces
 
-function cardHTML(m) {
-  const score = getScore(m);
+const icon = (name, cls = '') => `<span class="material-symbols-rounded${cls ? ' ' + cls : ''}" aria-hidden="true">${name}</span>`;
+
+function img(src, alt = '', cls = '') {
+  if (!src) return '';
+  return `<img class="${cls}" src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onload="this.classList.add('in')" onerror="this.remove()">`;
+}
+
+function fmtCount(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'K';
+  return String(n);
+}
+
+function formatLabel(f) {
+  return ({ TV: 'TV', TV_SHORT: 'TV short', MOVIE: 'Movie', SPECIAL: 'Special', OVA: 'OVA', ONA: 'ONA', MUSIC: 'Music' })[f] || cap(f || '');
+}
+
+function statusLabel(s) {
+  return ({ RELEASING: 'Airing', FINISHED: 'Finished', NOT_YET_RELEASED: 'Upcoming', CANCELLED: 'Cancelled', HIATUS: 'On hiatus' })[s] || cap(s || '');
+}
+
+// Number of episodes out so far (known count, or aired count for airing shows).
+function releasedEpisodes(m) {
+  if (m.nextAiringEpisode) return m.nextAiringEpisode.episode - 1;
+  if (m.status === 'NOT_YET_RELEASED') return 0;
+  return m.episodes || 0;
+}
+
+// What the user has done with a title: null, or { ep, frac, done }.
+function watchState(m) {
+  const e = Store.progress[m.id];
+  if (!e || !e.ep) return null;
+  const frac = Store.epFraction(m.id, e.ep) || 0;
+  const done = !!m.episodes && e.ep >= m.episodes && frac >= 0.9;
+  return { ep: e.ep, frac, done };
+}
+
+function cardHTML(m, opts = {}) {
   const title = getTitle(m);
-  const cover = getCover(m);
-  const ep = m.episodes ? `${m.episodes} EP` : m.nextAiringEpisode ? `EP ${m.nextAiringEpisode.episode - 1}+` : '';
+  const score = getScore(m);
+  const ws = watchState(m);
+  const meta = [formatLabel(m.format), m.seasonYear, m.episodes ? `${m.episodes} ep` : (m.nextAiringEpisode?.episode > 1 ? `${m.nextAiringEpisode.episode - 1} ep` : '')].filter(Boolean);
   return `
-    <div class="card" onclick="openDetail(${m.id})">
-      <div class="card-img">
-        ${cover ? `<img src="${cover}" alt="${title}" loading="lazy">` : ''}
-        <div class="overlay"></div>
-        ${score ? `<div class="card-score ${scoreClass(score)}">★ ${score}</div>` : ''}
-        ${ep ? `<div class="card-ep">${ep}</div>` : ''}
-        <div class="play-icon"><div class="circle"><span class="material-symbols-rounded">play_arrow</span></div></div>
+    <a class="card${ws ? ' is-watched' : ''}" href="#/anime/${m.id}" style="--tone:${esc(m.coverImage?.color || '#2a2a2c')}">
+      <div class="card-poster">
+        ${img(getCover(m), title)}
+        ${score ? `<span class="badge-score">${icon('star')}${score}</span>` : ''}
+        ${opts.epBadge ? `<span class="badge-ep">EP ${opts.epBadge}</span>` : ''}
+        ${ws ? `<span class="card-watch${ws.done ? ' done' : ''}">${ws.done ? `${icon('check')}Watched` : `EP ${ws.ep}`}${ws.done ? '' : `<i style="width:${Math.round(ws.frac * 100)}%"></i>`}</span>` : ''}
       </div>
-      <div class="card-body">
-        <h3 title="${title}">${title}</h3>
-        <div class="meta">
-          <span>${m.seasonYear || ''}</span>
-          <span>${m.format || ''}</span>
-        </div>
-      </div>
-    </div>`;
+      <div class="card-title" title="${esc(title)}">${esc(title)}</div>
+      <div class="card-meta">${meta.map(x => `<span>${esc(x)}</span>`).join('')}</div>
+      ${opts.note ? `<div class="card-note">${esc(opts.note)}</div>` : ''}
+    </a>`;
 }
 
-function cardGridHTML(list) {
-  return `<div class="card-grid">${list.map(cardHTML).join('')}</div>`;
+function gridHTML(list, opts) {
+  return `<div class="grid">${list.map(m => cardHTML(m, opts)).join('')}</div>`;
 }
 
-function skeletonCards(n = 12) {
-  return `<div class="card-grid">${Array(n).fill(`
-    <div class="card">
-      <div class="card-img skeleton" style="aspect-ratio:3/4.3"></div>
-      <div class="card-body">
-        <div class="skeleton" style="height:16px;width:80%;margin-bottom:6px"></div>
-        <div class="skeleton" style="height:12px;width:50%"></div>
-      </div>
-    </div>`).join('')}</div>`;
+function skeletonCard() {
+  return `<div class="card is-skel" aria-hidden="true"><div class="card-poster skel"></div><div class="skel skel-line" style="width:85%"></div><div class="skel skel-line" style="width:50%"></div></div>`;
 }
 
-function sectionHTML(icon, title, content, seeAllRoute) {
+function skeletonGrid(n = 18) {
+  return `<div class="grid">${Array(n).fill(skeletonCard()).join('')}</div>`;
+}
+
+function rowHTML({ title, more, items, sub }) {
   return `
-    <section class="section">
-      <div class="section-head">
-        <h2><span class="material-symbols-rounded">${icon}</span> ${title}</h2>
-        ${seeAllRoute ? `<button class="see-all" onclick="router.go('${seeAllRoute}')">See All →</button>` : ''}
+    <section class="row">
+      <header class="row-head">
+        <div><h2>${esc(title)}</h2>${sub ? `<p class="row-sub">${sub}</p>` : ''}</div>
+        ${more ? `<a class="row-more" href="${more}">View all</a>` : ''}
+      </header>
+      <div class="row-wrap">
+        <button class="row-btn prev" aria-label="Scroll left" disabled>${icon('chevron_left')}</button>
+        <div class="row-track">${items}</div>
+        <button class="row-btn next" aria-label="Scroll right">${icon('chevron_right')}</button>
       </div>
-      ${content}
     </section>`;
 }
 
-function heroHTML(m) {
-  const score = getScore(m);
-  const title = getTitle(m);
-  const banner = getBanner(m);
-  const studio = getStudio(m);
-  const desc = stripHtml(m.description);
-  const airing = m.nextAiringEpisode;
+function skeletonRow(title) {
+  return rowHTML({ title, items: Array(9).fill(skeletonCard()).join('') });
+}
 
+// Continue watching entries, newest first.
+function continueItems(mediaById) {
+  return Object.entries(Store.progress)
+    .filter(([, e]) => e && e.ep && !e.hidden)
+    .sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
+    .map(([id, e]) => {
+      const m = mediaById[id];
+      if (!m) return null;
+      const p = e.eps?.[e.ep];
+      const frac = p && p.d > 0 ? p.t / p.d : 0;
+      if (frac < 0.9) return { m, ep: e.ep, frac, left: p && p.d > 1 ? p.d - p.t : 0, at: e.at };
+      const next = e.ep + 1;
+      const out = releasedEpisodes(m);
+      if (out && next > out) return null; // caught up or finished
+      return { m, ep: next, frac: 0, upNext: true, at: e.at };
+    })
+    .filter(Boolean);
+}
+
+function continueCardHTML(c) {
+  const title = getTitle(c.m);
+  const mins = Math.ceil(c.left / 60);
   return `
-    <div class="hero-bg">
-      ${banner ? `<img src="${banner}" alt="">` : ''}
-    </div>
-    <div class="hero-content">
-      <div class="hero-badges">
-        <span class="badge badge-hot">Trending</span>
-        ${score ? `<span class="badge badge-score">★ ${score}</span>` : ''}
-        ${m.genres?.slice(0, 3).map(g => `<span class="badge badge-genre">${g}</span>`).join('') || ''}
+    <div class="cw" data-id="${c.m.id}">
+      <button class="cw-thumb" data-play="${c.m.id}" data-ep="${c.ep}" aria-label="Play ${esc(title)} episode ${c.ep}">
+        ${img(c.m.bannerImage || getCover(c.m), '')}
+        <span class="cw-play">${icon('play_arrow')}</span>
+        ${c.frac > 0 ? `<i class="cw-bar"><b style="width:${Math.round(c.frac * 100)}%"></b></i>` : ''}
+      </button>
+      <div class="cw-info">
+        <a href="#/anime/${c.m.id}" class="cw-title">${esc(title)}</a>
+        <span class="cw-ep">${c.upNext ? `Up next: episode ${c.ep}` : `Episode ${c.ep}`}</span>
+        ${!c.upNext && mins > 0 ? `<span class="cw-left">${mins} min left</span>` : ''}
       </div>
-      <h1>${title}</h1>
-      <p class="desc">${desc}</p>
-      <div class="hero-meta">
-        ${studio ? `<span><span class="material-symbols-rounded">movie</span> ${studio}</span>` : ''}
-        ${m.seasonYear ? `<span><span class="material-symbols-rounded">calendar_month</span> ${m.seasonYear}</span>` : ''}
-        ${m.episodes ? `<span><span class="material-symbols-rounded">theaters</span> ${m.episodes} Episodes</span>` : ''}
-        ${airing ? `<span><span class="material-symbols-rounded">schedule</span> EP ${airing.episode} in ${formatTime(airing.timeUntilAiring)}</span>` : ''}
-        <span>${m.status?.replace(/_/g, ' ') || ''}</span>
-      </div>
-      <div class="hero-actions">
-        <button class="btn btn-accent" onclick="openDetail(${m.id})">
-          <span class="material-symbols-rounded">play_arrow</span> Watch Now
-        </button>
-        <button class="btn btn-glass" onclick="toggleWl(${m.id}, this)">
-          <span class="material-symbols-rounded">${Store.isInWatchlist(m.id) ? 'bookmark_added' : 'bookmark_add'}</span>
-          ${Store.isInWatchlist(m.id) ? 'In My List' : 'Add to List'}
-        </button>
-      </div>
+      <button class="cw-hide" data-hide="${c.m.id}" aria-label="Remove ${esc(title)} from continue watching">${icon('close')}</button>
     </div>`;
 }
 
-function schedItemHTML(item) {
-  const m = item.media;
-  const title = getTitle(m);
-  const cover = getCover(m);
-  return `
-    <div class="sched-item" onclick="openDetail(${m.id})">
-      <div class="sched-thumb">${cover ? `<img src="${cover}" alt="">` : ''}</div>
-      <div class="sched-info">
-        <h4>${title}</h4>
-        <p>Episode ${item.episode} · ${getStudio(m) || m.format || ''}</p>
-      </div>
-      <span class="sched-time">${formatTime(item.timeUntilAiring)}</span>
-    </div>`;
+function emptyHTML(ic, title, text, action = '') {
+  return `<div class="empty">${icon(ic)}<h3>${esc(title)}</h3>${text ? `<p>${text}</p>` : ''}${action}</div>`;
 }
 
-// Detail modal
-async function openDetail(id) {
-  const modal = document.getElementById('detailModal');
-  const content = document.getElementById('modalContent');
-  modal.classList.add('open');
-  document.body.style.overflow = 'hidden';
-
-  content.innerHTML = `
-    <button class="modal-close" onclick="closeDetail()"><span class="material-symbols-rounded">close</span></button>
-    <div class="modal-banner skeleton" style="height:320px"></div>
-    <div class="modal-body" style="padding-top:24px">
-      <div class="skeleton" style="height:28px;width:60%;margin-bottom:14px"></div>
-      <div class="skeleton" style="height:14px;width:40%;margin-bottom:14px"></div>
-      <div class="skeleton" style="height:80px;margin-bottom:20px"></div>
-    </div>`;
-
-  try {
-    const m = await Store.cached(`detail-${id}`, () => AL.getById(id));
-    const score = getScore(m);
-    const title = getTitle(m);
-    const banner = getBanner(m);
-    const studio = getStudio(m);
-    const desc = stripHtml(m.description);
-    const chars = m.characters?.nodes || [];
-    const airing = m.nextAiringEpisode;
-    const epCount = m.episodes || (airing ? airing.episode - 1 : 12);
-
-    content.innerHTML = `
-      <button class="modal-close" onclick="closeDetail()"><span class="material-symbols-rounded">close</span></button>
-      <div class="modal-banner">
-        ${banner ? `<img src="${banner}" alt="${title}">` : ''}
-      </div>
-      <div class="modal-body">
-        <h2>${title}</h2>
-        ${m.title.romaji && m.title.english && m.title.romaji !== m.title.english ? `<p style="font-size:13px;color:var(--text-2);margin-bottom:10px">${m.title.romaji}</p>` : ''}
-        <div class="modal-tags">
-          ${m.genres?.map(g => `<span class="tag">${g}</span>`).join('') || ''}
-          <span class="tag">${m.format || ''}</span>
-          <span class="tag">${m.status?.replace(/_/g, ' ') || ''}</span>
-        </div>
-        <div class="modal-stats">
-          ${score ? `<span><span class="material-symbols-rounded" style="color:var(--gold)">star</span> ${score}</span>` : ''}
-          ${m.seasonYear ? `<span><span class="material-symbols-rounded">calendar_month</span> ${m.season || ''} ${m.seasonYear}</span>` : ''}
-          ${m.episodes ? `<span><span class="material-symbols-rounded">theaters</span> ${m.episodes} Episodes</span>` : ''}
-          ${m.duration ? `<span><span class="material-symbols-rounded">schedule</span> ${m.duration} min/ep</span>` : ''}
-          ${studio ? `<span><span class="material-symbols-rounded">movie</span> ${studio}</span>` : ''}
-          ${m.popularity ? `<span><span class="material-symbols-rounded">favorite</span> ${(m.popularity/1000).toFixed(0)}K</span>` : ''}
-        </div>
-        ${airing ? `<div style="padding:10px 14px;background:var(--accent-dim);border-radius:var(--radius-sm);margin-bottom:16px;font-size:13px;display:flex;align-items:center;gap:8px"><span class="material-symbols-rounded" style="color:var(--accent)">notifications_active</span> Episode ${airing.episode} airing in ${formatTime(airing.timeUntilAiring)}</div>` : ''}
-        <p class="modal-desc">${desc}</p>
-        <div class="modal-actions">
-          <button class="btn btn-accent" onclick="launchPlayer(${m.id})">
-            <span class="material-symbols-rounded">play_arrow</span> ${Store.lastEpisode(m.id) ? `Continue EP ${Store.lastEpisode(m.id)}` : 'Watch Now'}
-          </button>
-          <button class="btn btn-glass" onclick="toggleWl(${m.id}, this)">
-            <span class="material-symbols-rounded">${Store.isInWatchlist(m.id) ? 'bookmark_added' : 'bookmark_add'}</span>
-            ${Store.isInWatchlist(m.id) ? 'In My List' : 'Add to List'}
-          </button>
-          ${m.trailer?.site === 'youtube' ? `<a class="btn btn-glass" href="https://youtube.com/watch?v=${m.trailer.id}" target="_blank" rel="noopener"><span class="material-symbols-rounded">smart_display</span> Trailer</a>` : ''}
-        </div>
-
-        ${chars.length ? `
-          <h3 style="font-size:15px;font-weight:600;margin-bottom:12px">Characters</h3>
-          <div class="char-row">
-            ${chars.map(c => `<div class="char-card"><img src="${c.image?.medium || ''}" alt="${c.name.full}" loading="lazy"><p>${c.name.full}</p></div>`).join('')}
-          </div>` : ''}
-
-        <div class="ep-section">
-          <h3>Episodes</h3>
-          <div class="ep-grid" id="epGrid">
-            ${Array.from({length: Math.min(epCount, 24)}, (_, i) => `
-              <div class="ep-row" onclick="launchPlayer(${m.id}, ${i+1})">
-                <span class="ep-num">${i+1}</span>
-                <div class="ep-info"><h4>Episode ${i+1}</h4></div>
-                <span class="ep-dur">${m.duration || 24} min</span>
-              </div>`).join('')}
-          </div>
-          ${epCount > 24 ? `<button class="btn btn-glass btn-sm" style="margin-top:12px;width:100%;justify-content:center" onclick="showAllEps(${m.id}, ${epCount}, ${m.duration||24})">Show all ${epCount} episodes</button>` : ''}
-        </div>
-      </div>`;
-  } catch (err) {
-    content.innerHTML = `
-      <button class="modal-close" onclick="closeDetail()"><span class="material-symbols-rounded">close</span></button>
-      <div class="modal-body" style="padding:40px 28px">
-        <div class="empty-state">
-          <span class="material-symbols-rounded">error</span>
-          <h3>Failed to load</h3>
-          <p>${err.message}</p>
-        </div>
-      </div>`;
-  }
+function errorHTML(err, retry = 'router.resolve()') {
+  const msg = /429|Too Many/i.test(err?.message || '') ? 'AniList is limiting requests right now. Wait a few seconds, then try again.'
+    : /fetch|network/i.test(err?.message || '') ? 'Couldn\'t reach AniList. Check your connection, then try again.'
+    : esc(err?.message || 'Something went wrong.');
+  return emptyHTML('cloud_off', 'Couldn\'t load this page', msg, `<button class="btn btn-line" onclick="${retry}">${icon('refresh')}Try again</button>`);
 }
 
-function showAllEps(id, count, dur) {
-  const grid = document.getElementById('epGrid');
-  if (!grid) return;
-  grid.innerHTML = Array.from({length: count}, (_, i) => `
-    <div class="ep-row" onclick="launchPlayer(${id}, ${i+1})">
-      <span class="ep-num">${i+1}</span>
-      <div class="ep-info"><h4>Episode ${i+1}</h4></div>
-      <span class="ep-dur">${dur} min</span>
-    </div>`).join('');
-}
+// Kept for older links and the player.
+function openDetail(id) { router.go(`/anime/${id}`); }
 
-function closeDetail() {
-  document.getElementById('detailModal').classList.remove('open');
-  document.body.style.overflow = '';
-}
-
-// Utils
-function toggleWl(id, btn) {
-  const added = Store.toggleWatchlist(id);
+function toggleWl(id) {
+  const added = Store.toggleWatchlist(Number(id));
   toast(added ? 'Added to watchlist' : 'Removed from watchlist');
-  if (btn) {
-    btn.innerHTML = `<span class="material-symbols-rounded">${added ? 'bookmark_added' : 'bookmark_add'}</span> ${added ? 'In My List' : 'Add to List'}`;
-  }
+  document.querySelectorAll(`[data-wl="${id}"]`).forEach(b => setWlButton(b, added));
+  return added;
+}
+
+function setWlButton(b, inList) {
+  b.classList.toggle('on', inList);
+  b.setAttribute('aria-pressed', inList);
+  b.innerHTML = `${icon(inList ? 'bookmark_added' : 'bookmark_add')}<span>${inList ? 'In watchlist' : 'Add to watchlist'}</span>`;
+}
+
+function wlButtonHTML(id, cls = 'btn btn-line') {
+  const on = Store.isInWatchlist(id);
+  return `<button class="${cls}${on ? ' on' : ''}" data-wl="${id}" aria-pressed="${on}" onclick="toggleWl(${id})">${icon(on ? 'bookmark_added' : 'bookmark_add')}<span>${on ? 'In watchlist' : 'Add to watchlist'}</span></button>`;
 }
 
 function toast(msg) {
@@ -227,5 +162,14 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('show'), 2200);
+  t._timer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+
+function timeAgo(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }

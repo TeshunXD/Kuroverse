@@ -1,265 +1,384 @@
-// App initialization and page renderers
+// App shell: navigation, search, profile drawer, background, player history.
 
-const app = document.getElementById('app');
-const hero = document.getElementById('hero');
-let heroData = [];
-let heroIdx = 0;
-let heroTimer;
+const ACCENTS = {
+  peach: ['#ffd5b0', 'Peach'],
+  mint: ['#b8ead0', 'Mint'],
+  lilac: ['#d6cbff', 'Lilac'],
+  sky: ['#b9dbff', 'Sky'],
+  rose: ['#ffc3d0', 'Rose']
+};
 
-// ---- PAGES ----
+function applyAccent() {
+  const [hex] = ACCENTS[Store.settings.accent] || ACCENTS.peach;
+  const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+  const s = document.documentElement.style;
+  s.setProperty('--accent', hex);
+  s.setProperty('--accent-rgb', `${r}, ${g}, ${b}`);
+  s.setProperty('--accent-dim', `rgba(${r}, ${g}, ${b}, 0.14)`);
+  s.setProperty('--accent-hover', `color-mix(in srgb, ${hex} 80%, #fff)`);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#0e0e0f');
+}
+applyAccent();
 
-async function renderHome() {
-  hero.style.display = '';
-  hero.innerHTML = `<div class="hero-bg skeleton" style="min-height:560px"></div>`;
-  app.innerHTML = `<div class="container">
-    ${sectionHTML('trending_up', 'Trending Now', skeletonCards(10))}
-    ${sectionHTML('schedule', 'Airing Soon', '<div class="sched-grid">' + Array(6).fill('<div class="sched-item skeleton" style="height:74px"></div>').join('') + '</div>')}
-    ${sectionHTML('star', 'Top Rated', skeletonCards(10))}
-  </div>`;
-
-  try {
-    const [trending, airRes, topRated] = await Promise.all([
-      Store.cached('trending', () => AL.trending(1, 20)),
-      Store.cached('airing', () => AL.airing(1, 15)),
-      Store.cached('topRated', () => AL.topRated(1, 20))
-    ]);
-
-    // Hero
-    heroData = trending.media.slice(0, 5);
-    heroIdx = 0;
-    renderHero();
-    startHeroTimer();
-
-    // Airing schedule
-    const airingItems = airRes.airingSchedules
-      ?.filter(a => a.media && !a.media.isAdult)
-      .slice(0, 8) || [];
-
-    app.innerHTML = `<div class="container">
-      ${sectionHTML('trending_up', 'Trending Now', cardGridHTML(trending.media.slice(0, 10)), '/trending')}
-      ${airingItems.length ? sectionHTML('schedule', 'Airing Soon',
-        `<div class="sched-grid">${airingItems.map(schedItemHTML).join('')}</div>`) : ''}
-      ${sectionHTML('star', 'Top Rated', cardGridHTML(topRated.media.slice(0, 10)))}
-    </div>`;
-  } catch (err) {
-    app.innerHTML = `<div class="container"><div class="empty-state" style="margin-top:80px">
-      <span class="material-symbols-rounded">wifi_off</span>
-      <h3>Couldn't load anime</h3>
-      <p>${err.message}</p>
-      <button class="btn btn-accent btn-sm" style="margin-top:16px" onclick="router.resolve()">Retry</button>
-    </div></div>`;
-  }
+/* ---------- navigation ---------- */
+function navKey(path) {
+  if (path === '/') return 'home';
+  return ['discover', 'browse', 'genres', 'schedule', 'library'].find(k => path === '/' + k || path.startsWith('/' + k + '/')) || '';
 }
 
-async function renderTrending() {
-  hero.style.display = 'none';
-  const genres = ['All','Action','Adventure','Comedy','Drama','Fantasy','Horror','Mecha','Music','Mystery','Psychological','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller'];
-  let currentGenre = 'All';
-  let page = 1;
-  let loading = false;
-
-  app.innerHTML = `<div class="container" style="padding-top:84px">
-    <div class="section">
-      <div class="section-head"><h2><span class="material-symbols-rounded">trending_up</span> Trending Anime</h2></div>
-      <div class="genre-bar" id="genreBar">${genres.map(g => `<button class="genre-pill ${g==='All'?'active':''}" data-genre="${g}">${g}</button>`).join('')}</div>
-      <div id="trendGrid">${skeletonCards(20)}</div>
-      <div id="loadMore" style="text-align:center;padding:32px 0"></div>
-    </div>
-  </div>`;
-
-  async function loadTrending(genre, pg) {
-    if (genre === 'All') return AL.trending(pg, 24);
-    return AL.genre(genre, pg, 24);
-  }
-
-  async function refresh() {
-    page = 1;
-    document.getElementById('trendGrid').innerHTML = skeletonCards(20);
-    try {
-      const res = await loadTrending(currentGenre, 1);
-      document.getElementById('trendGrid').innerHTML = cardGridHTML(res.media);
-      if (res.pageInfo.hasNextPage) {
-        document.getElementById('loadMore').innerHTML = `<button class="btn btn-glass" onclick="loadNext()">Load More</button>`;
-      } else {
-        document.getElementById('loadMore').innerHTML = '';
-      }
-    } catch (err) {
-      document.getElementById('trendGrid').innerHTML = `<div class="empty-state"><span class="material-symbols-rounded">error</span><h3>Error</h3><p>${err.message}</p></div>`;
-    }
-  }
-
-  window.loadNext = async function() {
-    if (loading) return;
-    loading = true;
-    page++;
-    document.getElementById('loadMore').innerHTML = `<div class="skeleton" style="height:40px;width:120px;margin:0 auto"></div>`;
-    try {
-      const res = await loadTrending(currentGenre, page);
-      document.getElementById('trendGrid').innerHTML += res.media.map(cardHTML).join('');
-      document.getElementById('loadMore').innerHTML = res.pageInfo.hasNextPage ? `<button class="btn btn-glass" onclick="loadNext()">Load More</button>` : '';
-    } catch {}
-    loading = false;
-  };
-
-  document.getElementById('genreBar').addEventListener('click', e => {
-    const btn = e.target.closest('.genre-pill');
-    if (!btn) return;
-    currentGenre = btn.dataset.genre;
-    document.querySelectorAll('.genre-pill').forEach(b => b.classList.toggle('active', b.dataset.genre === currentGenre));
-    refresh();
+function syncNav(path) {
+  const key = navKey(path);
+  document.querySelectorAll('[data-nav]').forEach(a => {
+    const on = a.dataset.nav === key;
+    a.classList.toggle('on', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-
-  await refresh();
+  const pill = document.getElementById('navPill');
+  const ink = pill.querySelector('.nav-ink');
+  const on = pill.querySelector('.on');
+  if (on && pill.offsetParent) {
+    ink.style.opacity = 1;
+    ink.style.width = on.offsetWidth + 'px';
+    ink.style.transform = `translateX(${on.offsetLeft}px)`;
+  } else ink.style.opacity = 0;
 }
 
-async function renderSeasonal() {
-  hero.style.display = 'none';
-  const year = new Date().getFullYear();
-  const seasons = [
-    { label: `Winter ${year}`, s: 'WINTER', y: year },
-    { label: `Fall ${year - 1}`, s: 'FALL', y: year - 1 },
-    { label: `Summer ${year - 1}`, s: 'SUMMER', y: year - 1 },
-    { label: `Spring ${year - 1}`, s: 'SPRING', y: year - 1 },
-  ];
-  const current = getCurrentSeason();
-  const cYear = current === 'WINTER' ? year : year;
-  seasons.unshift({ label: `${current.charAt(0) + current.slice(1).toLowerCase()} ${cYear} (Current)`, s: current, y: cYear });
-  // deduplicate
-  const seen = new Set();
-  const unique = seasons.filter(s => { const k = s.s+s.y; if (seen.has(k)) return false; seen.add(k); return true; });
-
-  app.innerHTML = `<div class="container" style="padding-top:84px">
-    <div id="seasonContent">${unique.map(s => sectionHTML('calendar_month', s.label, skeletonCards(8))).join('')}</div>
-  </div>`;
-
-  try {
-    const results = await Promise.all(unique.map(s => Store.cached(`season-${s.s}-${s.y}`, () => AL.seasonal(s.s, s.y, 1, 12))));
-    document.getElementById('seasonContent').innerHTML = results.map((res, i) => {
-      if (!res.media.length) return '';
-      return sectionHTML('calendar_month', unique[i].label, cardGridHTML(res.media));
-    }).join('');
-  } catch (err) {
-    document.getElementById('seasonContent').innerHTML = `<div class="empty-state"><span class="material-symbols-rounded">error</span><h3>Error</h3><p>${err.message}</p></div>`;
-  }
-}
-
-async function renderWatchlist() {
-  hero.style.display = 'none';
-  const ids = Store.watchlist;
-
-  app.innerHTML = `<div class="container" style="padding-top:84px">
-    <div class="section">
-      <div class="section-head"><h2><span class="material-symbols-rounded">bookmark</span> My Watchlist</h2></div>
-      ${ids.length ? skeletonCards(ids.length) : `
-        <div class="empty-state">
-          <span class="material-symbols-rounded">bookmark_border</span>
-          <h3>Your watchlist is empty</h3>
-          <p>Browse anime and add them to your list</p>
-          <button class="btn btn-accent btn-sm" style="margin-top:16px" onclick="router.go('/trending')">Browse Anime</button>
-        </div>`}
-    </div>
-  </div>`;
-
-  if (!ids.length) return;
-  try {
-    const media = await AL.getByIds(ids);
-    const sorted = ids.map(id => media.find(m => m.id === id)).filter(Boolean);
-    app.querySelector('.section').innerHTML = `
-      <div class="section-head"><h2><span class="material-symbols-rounded">bookmark</span> My Watchlist (${sorted.length})</h2></div>
-      ${cardGridHTML(sorted)}`;
-  } catch (err) {
-    app.querySelector('.section').innerHTML += `<div class="empty-state"><p>Error loading: ${err.message}</p></div>`;
-  }
-}
-
-// ---- HERO ----
-function renderHero() {
-  if (!heroData.length) return;
-  const m = heroData[heroIdx];
-  hero.innerHTML = heroHTML(m) + `
-    <div class="hero-nav">
-      ${heroData.map((_, i) => `<button class="hero-dot ${i === heroIdx ? 'active' : ''}" onclick="setHeroIdx(${i})"></button>`).join('')}
-    </div>`;
-}
-
-function setHeroIdx(i) { heroIdx = i; renderHero(); startHeroTimer(); }
-function startHeroTimer() {
-  clearInterval(heroTimer);
-  heroTimer = setInterval(() => { heroIdx = (heroIdx + 1) % heroData.length; renderHero(); }, 7000);
-}
-window.setHeroIdx = setHeroIdx;
-
-// ---- SEARCH ----
-let searchTimer;
-const searchInput = document.getElementById('searchInput');
-const searchResults = document.getElementById('searchResults');
-
-searchInput.addEventListener('input', () => {
-  clearTimeout(searchTimer);
-  const q = searchInput.value.trim();
-  if (q.length < 2) { searchResults.classList.remove('open'); return; }
-  searchResults.innerHTML = '<div class="sr-loading">Searching...</div>';
-  searchResults.classList.add('open');
-  searchTimer = setTimeout(async () => {
-    try {
-      const res = await AL.search(q, 1, 8);
-      if (!res.media.length) {
-        searchResults.innerHTML = '<div class="sr-empty">No results found</div>';
-        return;
-      }
-      searchResults.innerHTML = res.media.map(m => `
-        <div class="sr-item" onclick="searchResults.classList.remove('open');searchInput.value='';openDetail(${m.id})">
-          <img src="${getCover(m)}" alt="" loading="lazy">
-          <div class="sr-item-info">
-            <h4>${getTitle(m)}</h4>
-            <p>${m.format || ''} · ${m.seasonYear || ''} ${getScore(m) ? '· ★ ' + getScore(m) : ''}</p>
-          </div>
-        </div>`).join('');
-    } catch {
-      searchResults.innerHTML = '<div class="sr-empty">Search failed</div>';
-    }
-  }, 350);
+document.addEventListener('route', e => {
+  document.title = 'Kuroverse';
+  closeSheets();
+  requestAnimationFrame(() => syncNav(e.detail.path));
 });
+addEventListener('resize', () => { syncNav(router.path); moveInk(document); });
+document.fonts?.ready.then(() => { syncNav(router.path); moveInk(document); });
 
-document.addEventListener('click', e => {
-  if (!e.target.closest('.search-container')) searchResults.classList.remove('open');
-});
-
-// ---- NAV SCROLL ----
-window.addEventListener('scroll', () => {
-  document.getElementById('navbar').classList.toggle('scrolled', window.scrollY > 20);
+addEventListener('scroll', () => {
+  document.body.classList.toggle('scrolled', scrollY > 24);
 }, { passive: true });
 
-// ---- MOBILE MENU ----
-document.getElementById('menuToggle').addEventListener('click', () => {
-  document.getElementById('mobileNav').classList.toggle('open');
-});
-function closeMobile() { document.getElementById('mobileNav').classList.remove('open'); }
-window.closeMobile = closeMobile;
-
-// ---- RANDOM ----
-document.getElementById('randomBtn').addEventListener('click', async () => {
+async function goRandom() {
   try {
+    toast('Picking a random anime…');
     const id = await AL.random();
-    openDetail(id);
-  } catch { toast('Failed to load random anime'); }
+    router.go(`/anime/${id}`);
+  } catch {
+    toast('Couldn\'t pick one. Try again.');
+  }
+}
+
+/* ---------- sheets (search, profile) ---------- */
+let lastFocus = null;
+function openSheet(id) {
+  closeSheets();
+  const el = document.getElementById(id);
+  lastFocus = document.activeElement;
+  el.hidden = false;
+  requestAnimationFrame(() => el.classList.add('open'));
+  document.body.classList.add('sheet-open');
+}
+
+function closeSheets() {
+  document.querySelectorAll('.sheet.open').forEach(el => {
+    el.classList.remove('open');
+    setTimeout(() => { if (!el.classList.contains('open')) el.hidden = true; }, 260);
+  });
+  if (document.body.classList.contains('sheet-open')) {
+    document.body.classList.remove('sheet-open');
+    lastFocus?.focus?.({ preventScroll: true });
+  }
+}
+
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-close]')) closeSheets();
 });
 
-// ---- MODALS ----
-document.getElementById('detailModal').addEventListener('click', e => {
-  if (e.target === e.currentTarget) closeDetail();
+/* ---------- search palette ---------- */
+const pal = {
+  input: document.getElementById('palInput'),
+  body: document.getElementById('palBody'),
+  seq: 0, timer: 0, sel: -1
+};
+
+function openSearch(q = '') {
+  openSheet('searchSheet');
+  pal.input.value = q;
+  setTimeout(() => pal.input.focus(), 30);
+  drawSearch();
+}
+
+function palItems() { return [...pal.body.querySelectorAll('[data-item]')]; }
+
+function setSel(i) {
+  const items = palItems();
+  pal.sel = items.length ? (i + items.length) % items.length : -1;
+  items.forEach((el, k) => el.classList.toggle('sel', k === pal.sel));
+  const cur = items[pal.sel];
+  if (cur) { cur.scrollIntoView({ block: 'nearest' }); pal.input.setAttribute('aria-activedescendant', cur.id); }
+  else pal.input.removeAttribute('aria-activedescendant');
+}
+
+async function drawSearch() {
+  const q = pal.input.value.trim();
+  const seq = ++pal.seq;
+  clearTimeout(pal.timer);
+  pal.sel = -1;
+  if (q.length < 2) {
+    const recent = Store.searches;
+    let trending = [];
+    try { trending = (await Store.cached('home', () => AL.home())).trending.slice(0, 6); } catch {}
+    if (seq !== pal.seq) return;
+    pal.body.innerHTML = `
+      ${recent.length ? `<div class="pal-group"><div class="pal-label"><span>Recent searches</span><button class="link-btn" data-clear-recent>Clear</button></div>
+        ${recent.map((r, i) => `<div class="pal-item" role="option" id="pi-r${i}" data-item data-q="${esc(r)}">${icon('history')}<span class="pal-text">${esc(r)}</span><button class="icon-btn sm" data-forget="${esc(r)}" aria-label="Remove ${esc(r)} from recent searches">${icon('close')}</button></div>`).join('')}</div>` : ''}
+      ${trending.length ? `<div class="pal-group"><div class="pal-label"><span>Trending now</span></div>
+        ${trending.map(m => palResult(m)).join('')}</div>` : ''}
+      ${!recent.length && !trending.length ? `<p class="pal-hint">Type at least two letters to search.</p>` : ''}`;
+    return;
+  }
+  pal.body.innerHTML = `<div class="pal-group">${Array(4).fill('<div class="pal-item skel-row"><span class="skel" style="width:40px;height:56px"></span><span class="skel" style="height:14px;width:60%"></span></div>').join('')}</div>`;
+  pal.timer = setTimeout(async () => {
+    try {
+      const res = await Store.cached(`s:${q.toLowerCase()}`, () => AL.browse({ q }, 1, 8), 5 * 60 * 1000);
+      if (seq !== pal.seq) return;
+      pal.body.innerHTML = res.media.length
+        ? `<div class="pal-group" role="listbox" id="palList">${res.media.map(m => palResult(m)).join('')}
+            <a class="pal-item pal-all" role="option" id="pi-all" data-item href="#/browse?q=${encodeURIComponent(q)}" data-save="${esc(q)}">${icon('manage_search')}<span class="pal-text">See all results for “${esc(q)}”</span></a></div>`
+        : `<p class="pal-hint">No anime matches “${esc(q)}”. Check the spelling or try the Japanese title.</p>`;
+      if (res.media.length) setSel(0);
+    } catch {
+      if (seq === pal.seq) pal.body.innerHTML = `<p class="pal-hint">Search isn't responding. Try again in a moment.</p>`;
+    }
+  }, 220);
+}
+
+function palResult(m) {
+  const t = getTitle(m);
+  const alt = m.title.romaji && m.title.romaji !== t ? m.title.romaji : '';
+  const meta = [formatLabel(m.format), m.seasonYear, m.episodes ? `${m.episodes} ep` : '', statusLabel(m.status)].filter(Boolean);
+  return `<a class="pal-item pal-media" role="option" id="pi-m${m.id}" data-item href="#/anime/${m.id}" data-save="${esc(pal.input.value.trim())}">
+    <span class="pal-cover">${img(m.coverImage?.large, '')}</span>
+    <span class="pal-text"><b>${esc(t)}</b>${alt ? `<small>${esc(alt)}</small>` : ''}<small class="pal-meta">${meta.map(x => `<span>${esc(x)}</span>`).join('')}</small></span>
+    ${getScore(m) ? `<span class="pal-score">${icon('star')}${getScore(m)}</span>` : ''}</a>`;
+}
+
+pal.input.addEventListener('input', drawSearch);
+pal.input.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); setSel(pal.sel + 1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); setSel(pal.sel - 1); }
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    const cur = palItems()[pal.sel];
+    if (cur) cur.click();
+    else if (pal.input.value.trim().length >= 2) { const q = pal.input.value.trim(); Store.addSearch(q); router.go(`/browse?q=${encodeURIComponent(q)}`); }
+  }
 });
+pal.body.addEventListener('mousemove', e => {
+  const it = e.target.closest('[data-item]');
+  if (it) { const i = palItems().indexOf(it); if (i !== pal.sel) setSel(i); }
+});
+pal.body.addEventListener('click', e => {
+  const forget = e.target.closest('[data-forget]');
+  if (forget) { e.stopPropagation(); Store.removeSearch(forget.dataset.forget); drawSearch(); pal.input.focus(); return; }
+  if (e.target.closest('[data-clear-recent]')) { Store.clearSearches(); drawSearch(); pal.input.focus(); return; }
+  const it = e.target.closest('[data-item]');
+  if (!it) return;
+  if (it.dataset.q) { pal.input.value = it.dataset.q; drawSearch(); pal.input.focus(); return; }
+  if (it.dataset.save) Store.addSearch(it.dataset.save);
+  closeSheets();
+});
+
+/* ---------- profile drawer ---------- */
+function openProfile() {
+  drawProfile();
+  openSheet('profileSheet');
+  setTimeout(() => document.querySelector('#profileSheet .drawer-close')?.focus(), 30);
+}
+
+function drawProfile() {
+  const prog = Object.values(Store.progress);
+  let finished = 0, seconds = 0;
+  prog.forEach(e => Object.values(e.eps || {}).forEach(p => { seconds += p.t || 0; if (p.d > 0 && p.t / p.d >= 0.9) finished++; }));
+  const hours = seconds / 3600;
+  const P = Store.prefs, S = Store.settings;
+  const sw = (key, label, on, kind = 'pref') => `<label class="switch-row"><span>${label}</span><input type="checkbox" class="switch" data-${kind}="${key}"${on ? ' checked' : ''}></label>`;
+  document.getElementById('profileBody').innerHTML = `
+    <section class="pd-sec">
+      <h3>On this device</h3>
+      <dl class="stats">
+        <div><dt>Titles started</dt><dd>${prog.length}</dd></div>
+        <div><dt>Episodes finished</dt><dd>${finished}</dd></div>
+        <div><dt>Time watched</dt><dd>${hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.round(seconds / 60)} min`}</dd></div>
+        <div><dt>Watchlist</dt><dd>${Store.watchlist.length}</dd></div>
+      </dl>
+      <p class="muted small">There are no accounts. Your history, watchlist and settings stay in this browser.</p>
+    </section>
+    <section class="pd-sec">
+      <h3>Appearance</h3>
+      <div class="swatches" role="radiogroup" aria-label="Accent color">
+        ${Object.entries(ACCENTS).map(([k, [hex, name]]) => `<button role="radio" aria-checked="${S.accent === k}" class="swatch${S.accent === k ? ' on' : ''}" data-accent="${k}" style="--c:${hex}" aria-label="${name}" title="${name}"></button>`).join('')}
+      </div>
+      ${sw('stars', 'Starfield background', S.stars, 'setting')}
+    </section>
+    <section class="pd-sec">
+      <h3>Player defaults</h3>
+      <div class="seg-row"><span>Audio</span><div class="seg" role="radiogroup" aria-label="Default audio">
+        <button role="radio" aria-checked="${P.lang !== 'dub'}" data-lang="sub" class="${P.lang !== 'dub' ? 'on' : ''}">Sub</button>
+        <button role="radio" aria-checked="${P.lang === 'dub'}" data-lang="dub" class="${P.lang === 'dub' ? 'on' : ''}">Dub</button></div></div>
+      <div class="seg-row"><span>Subtitle size</span><div class="seg" role="radiogroup" aria-label="Subtitle size">
+        ${[['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']].map(([k, l]) => `<button role="radio" aria-checked="${P.subSize === k}" data-subsize="${k}" class="${P.subSize === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      ${sw('autoNext', 'Play next episode automatically', P.autoNext)}
+      ${sw('autoSkipIntro', 'Skip intros automatically', P.autoSkipIntro)}
+      ${sw('autoSkipOutro', 'Skip outros automatically', P.autoSkipOutro)}
+      <p class="muted small">Auto skip works on direct streams that include intro and outro times.</p>
+    </section>
+    <section class="pd-sec">
+      <h3>Data</h3>
+      <button class="btn btn-line full" data-wipe="search">${icon('search_off')}<span>Clear search history</span></button>
+      <button class="btn btn-line full danger" data-wipe="watch">${icon('delete')}<span>Clear watch history</span></button>
+    </section>`;
+}
+
+document.getElementById('profileBody').addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.pref) Store.setPref(t.dataset.pref, t.checked);
+  if (t.dataset.setting) { Store.setSetting(t.dataset.setting, t.checked); if (t.dataset.setting === 'stars') Stars.sync(); }
+});
+document.getElementById('profileBody').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.accent) { Store.setSetting('accent', b.dataset.accent); applyAccent(); drawProfile(); document.querySelector(`[data-accent="${b.dataset.accent}"]`)?.focus(); }
+  if (b.dataset.lang) { Store.setPref('lang', b.dataset.lang); drawProfile(); }
+  if (b.dataset.subsize) { Store.setPref('subSize', b.dataset.subsize); drawProfile(); }
+  if (b.dataset.wipe === 'search') { Store.clearSearches(); toast('Search history cleared'); }
+  if (b.dataset.wipe === 'watch') {
+    if (!confirm('Clear your whole watch history? Continue watching and episode progress will be reset.')) return;
+    Store.clearProgress(); toast('Watch history cleared'); drawProfile(); Page.onWatchChange?.();
+  }
+});
+
+/* ---------- starfield ---------- */
+const Stars = (() => {
+  const c = document.getElementById('stars');
+  const ctx = c.getContext('2d');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  let stars = [], raf = 0, w = 0, h = 0, dpr = 1, last = 0;
+
+  function size() {
+    dpr = Math.min(2, devicePixelRatio || 1);
+    w = innerWidth; h = innerHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = Math.round(Math.min(140, (w * h) / 11000));
+    stars = Array.from({ length: n }, () => ({
+      x: Math.random() * w, y: Math.random() * h,
+      r: Math.random() < 0.85 ? 0.6 + Math.random() * 0.5 : 1.1 + Math.random() * 0.6,
+      v: 4 + Math.random() * 10, ph: Math.random() * Math.PI * 2, tw: 0.4 + Math.random() * 1.2
+    }));
+  }
+
+  function frame(t) {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.05, (t - (last || t)) / 1000);
+    last = t;
+    ctx.clearRect(0, 0, w, h);
+    for (const s of stars) {
+      s.y += s.v * dt;
+      s.x += s.v * 0.25 * dt;
+      if (s.y > h + 2) { s.y = -2; s.x = Math.random() * w; }
+      if (s.x > w + 2) s.x = -2;
+      const a = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(s.ph + t / 1000 * s.tw));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = '#e8e4dc';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawStill() {
+    ctx.clearRect(0, 0, w, h);
+    for (const s of stars) { ctx.globalAlpha = 0.35; ctx.fillStyle = '#e8e4dc'; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill(); }
+  }
+
+  function sync() {
+    cancelAnimationFrame(raf); raf = 0; last = 0;
+    const on = Store.settings.stars;
+    c.hidden = !on;
+    if (!on) return;
+    if (reduce.matches) { drawStill(); return; }
+    if (document.hidden || (window.Player && Player.isOpen())) return;
+    raf = requestAnimationFrame(frame);
+  }
+
+  size();
+  addEventListener('resize', () => { size(); sync(); });
+  document.addEventListener('visibilitychange', sync);
+  reduce.addEventListener?.('change', sync);
+  return { sync };
+})();
+
+/* ---------- player hooks ---------- */
+// Opening the player adds a history entry, so the back button closes it instead of leaving the page.
+document.addEventListener('player:open', () => {
+  closeSheets();
+  if (!history.state?.kvPlayer) history.pushState({ kvPlayer: true }, '', location.href);
+  Stars.sync();
+});
+document.addEventListener('player:close', () => {
+  if (history.state?.kvPlayer) history.back();
+  Stars.sync();
+  Page.onWatchChange?.();
+});
+addEventListener('popstate', () => {
+  if (Player.isOpen() && !history.state?.kvPlayer) Player.close();
+});
+
+// Play buttons and continue-watching controls anywhere on the page.
+document.addEventListener('click', e => {
+  const play = e.target.closest('[data-play]');
+  if (play) { e.preventDefault(); launchPlayer(Number(play.dataset.play), Number(play.dataset.ep) || undefined); return; }
+  const hide = e.target.closest('[data-hide]');
+  if (hide) {
+    Store.hideContinue(hide.dataset.hide);
+    const card = hide.closest('.cw');
+    card?.classList.add('out');
+    setTimeout(() => { Page.onWatchChange?.(); }, 200);
+    toast('Removed from continue watching');
+  }
+});
+
+/* ---------- keyboard ---------- */
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !Player.isOpen()) closeDetail();
+  if (Player.isOpen()) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if (e.key === 'Escape' && document.body.classList.contains('sheet-open')) { e.preventDefault(); closeSheets(); return; }
+  if ((e.key === 'k' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !typing)) { e.preventDefault(); openSearch(); }
 });
 
-// ---- ROUTES ----
-router.on('/', () => renderHome());
-router.on('/trending', () => renderTrending());
-router.on('/seasonal', () => renderSeasonal());
-router.on('/watchlist', () => renderWatchlist());
+// Keep keyboard focus inside an open sheet.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Tab' || !document.body.classList.contains('sheet-open')) return;
+  const sheet = document.querySelector('.sheet.open');
+  if (!sheet) return;
+  const f = [...sheet.querySelectorAll('a[href], button:not([disabled]), input, select, [tabindex]:not([tabindex="-1"])')].filter(x => x.offsetParent);
+  if (!f.length) return;
+  if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+  else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+});
 
-// ---- INIT ----
+/* ---------- routes ---------- */
+router.on('/', renderHome);
+router.on('/discover', (p, q, t) => renderDiscover({ tab: 'trending' }, q, t));
+router.on('/discover/:tab', renderDiscover);
+router.on('/browse', renderBrowse);
+router.on('/genres', renderGenres);
+router.on('/schedule', renderSchedule);
+router.on('/library', (p, q, t) => renderLibrary({ tab: 'continue' }, q, t));
+router.on('/library/:tab', renderLibrary);
+router.on('/watchlist', () => router.go('/library/watchlist'));
+router.on('/anime/:id', renderDetail);
+router.on('*', renderNotFound);
+
 router.init();
 updateWlBadge();
+Stars.sync();
 router.resolve();

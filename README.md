@@ -8,6 +8,10 @@ A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxie
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
+## Pages
+
+Home (featured deck, continue watching, newly released, trending, this season, recommendations from your history, next season), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone), Library (continue watching, watchlist, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle and player defaults.
+
 ## Player
 
 `public/src/js/player.js` is one player for every source Kuroto returns:
