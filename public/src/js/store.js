@@ -28,6 +28,65 @@ const Store = {
     return idx < 0; // true = added
   },
 
+  // Player preferences
+  _prefs: null,
+  prefDefaults: {
+    volume: 0.9, muted: false, rate: 1, quality: -1,
+    lang: 'sub', subsOn: { sub: true, dub: false }, subLabel: '', subSize: 'm', subBg: false,
+    autoNext: true, autoSkipIntro: false, autoSkipOutro: false,
+    preferred: { sub: '', dub: '' }, theater: false
+  },
+
+  get prefs() {
+    if (!this._prefs) {
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem('kv_player') || '{}') || {}; } catch {}
+      this._prefs = { ...this.prefDefaults, ...saved };
+      this._prefs.subsOn = { ...this.prefDefaults.subsOn, ...(saved.subsOn || {}) };
+      this._prefs.preferred = { ...this.prefDefaults.preferred, ...(saved.preferred || {}) };
+    }
+    return this._prefs;
+  },
+
+  setPref(key, value) {
+    this.prefs[key] = value;
+    try { localStorage.setItem('kv_player', JSON.stringify(this._prefs)); } catch {}
+  },
+
+  // Watch progress: { [animeId]: { ep, at, eps: { [ep]: { t, d } } } }
+  _progress: null,
+
+  get progress() {
+    if (!this._progress) {
+      try { this._progress = JSON.parse(localStorage.getItem('kv_progress') || '{}') || {}; }
+      catch { this._progress = {}; }
+    }
+    return this._progress;
+  },
+
+  saveProgress(animeId, ep, t, d) {
+    if (!(d > 0) || !(t >= 0)) return;
+    const all = this.progress;
+    const entry = all[animeId] || { eps: {} };
+    entry.ep = ep;
+    entry.at = Date.now();
+    entry.eps[ep] = { t: Math.round(t), d: Math.round(d) };
+    all[animeId] = entry;
+    const ids = Object.keys(all);
+    if (ids.length > 60) {
+      ids.sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, ids.length - 60).forEach(id => delete all[id]);
+    }
+    try { localStorage.setItem('kv_progress', JSON.stringify(all)); } catch {}
+  },
+
+  epProgress(animeId, ep) {
+    return this.progress[animeId]?.eps?.[ep] || null;
+  },
+
+  lastEpisode(animeId) {
+    return this.progress[animeId]?.ep || null;
+  },
+
   // Simple memory cache for API responses
   _cache: new Map(),
   _cacheTTL: 5 * 60 * 1000,

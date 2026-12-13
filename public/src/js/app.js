@@ -250,7 +250,7 @@ document.getElementById('detailModal').addEventListener('click', e => {
   if (e.target === e.currentTarget) closeDetail();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePlayer(); closeDetail(); }
+  if (e.key === 'Escape' && !Player.isOpen()) closeDetail();
 });
 
 // ---- ROUTES ----

@@ -156,7 +156,7 @@ async function openDetail(id) {
         <p class="modal-desc">${desc}</p>
         <div class="modal-actions">
           <button class="btn btn-accent" onclick="launchPlayer(${m.id})">
-            <span class="material-symbols-rounded">play_arrow</span> Watch Now
+            <span class="material-symbols-rounded">play_arrow</span> ${Store.lastEpisode(m.id) ? `Continue EP ${Store.lastEpisode(m.id)}` : 'Watch Now'}
           </button>
           <button class="btn btn-glass" onclick="toggleWl(${m.id}, this)">
             <span class="material-symbols-rounded">${Store.isInWatchlist(m.id) ? 'bookmark_added' : 'bookmark_add'}</span>
@@ -210,114 +210,6 @@ function showAllEps(id, count, dur) {
 
 function closeDetail() {
   document.getElementById('detailModal').classList.remove('open');
-  document.body.style.overflow = '';
-}
-
-// Player — uses Kuroto API
-const categoryLabels = { 'h-sub': 'HardSub', 's-sub': 'SoftSub', 'e-sub': 'Embed (Sub)', 'dub': 'Dub', 'e-dub': 'Embed (Dub)' };
-
-async function launchPlayer(anilistId, ep = 1) {
-  closeDetail();
-  const overlay = document.getElementById('playerOverlay');
-  const titleEl = document.getElementById('playerTitle');
-  const screen = document.getElementById('playerScreen');
-  const sources = document.getElementById('playerSources');
-  overlay.classList.add('open');
-  document.body.style.overflow = 'hidden';
-
-  try {
-    const m = await Store.cached(`detail-${anilistId}`, () => AL.getById(anilistId));
-    const title = getTitle(m);
-    titleEl.textContent = `${title} — Episode ${ep}`;
-
-    screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">hourglass_top</span><p>Loading sources...</p></div>`;
-    sources.innerHTML = '<span class="label">Loading...</span>';
-
-    const [epData, watchData] = await Promise.all([
-      Kuroto.episodes(anilistId),
-      Kuroto.watch(anilistId, ep)
-    ]);
-
-    // Fill episode list from Kuroto data or fallback to AniList count
-    const epListEl = document.getElementById('playerEpList');
-    if (epData?.episodes?.length) {
-      epListEl.innerHTML = epData.episodes.map(e => `
-        <div class="ep-row ${e.number === ep ? 'active' : ''}" onclick="launchPlayer(${anilistId}, ${e.number})">
-          <span class="ep-num">${e.number}</span>
-          <div class="ep-info"><h4>${e.title || 'Episode ' + e.number}</h4></div>
-        </div>`).join('');
-    } else {
-      const epCount = m.episodes || m.nextAiringEpisode?.episode - 1 || 12;
-      epListEl.innerHTML = Array.from({length: Math.min(epCount, 50)}, (_, i) => `
-        <div class="ep-row ${i+1 === ep ? 'active' : ''}" onclick="launchPlayer(${anilistId}, ${i+1})">
-          <span class="ep-num">${i+1}</span>
-          <div class="ep-info"><h4>Episode ${i+1}</h4></div>
-        </div>`).join('');
-    }
-
-    if (watchData && Object.keys(watchData).length) {
-      const allServers = [];
-      for (const cat of Object.keys(watchData)) {
-        for (const [name, url] of Object.entries(watchData[cat])) {
-          allServers.push({ cat, name, url, label: `${categoryLabels[cat] || cat}: ${name}` });
-        }
-      }
-
-      if (allServers.length) {
-        sources.innerHTML = `<span class="label">Source:</span>` +
-          allServers.map((s, i) => {
-            const safeUrl = s.url.replace(/'/g, "\\'");
-            return `<button class="source-btn ${i===0?'active':''}" onclick="playKurotoSource('${safeUrl}', this)">${s.label}</button>`;
-          }).join('');
-        playKurotoUrl(screen, allServers[0].url);
-      } else {
-        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources available for this episode</p></div>`;
-        sources.innerHTML = '';
-      }
-    } else {
-      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources found for this episode</p></div>`;
-      sources.innerHTML = '';
-    }
-  } catch (err) {
-    screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--hot)">error</span><p>${err.message}</p></div>`;
-  }
-}
-
-let hlsInstance = null;
-
-function destroyHls() {
-  if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
-}
-
-function isEmbedUrl(url) {
-  return /^https?:\/\//.test(url) && !/\/api\/proxy/.test(url) && !/\/e\//.test(url);
-}
-
-function playKurotoUrl(screen, url) {
-  destroyHls();
-  if (url.startsWith('/e/') || url.startsWith('/api/proxy')) {
-    // Kuroto's own player or proxied HLS — prefix with Kuroto base
-    const fullUrl = Kuroto.base + url;
-    screen.innerHTML = `<iframe src="${fullUrl}" style="width:100%;height:100%;border:none" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`;
-  } else if (isEmbedUrl(url)) {
-    // External embed (MegaPlay, Ani.pm, VidNest, etc.)
-    screen.innerHTML = `<iframe src="${url}" style="width:100%;height:100%;border:none" allowfullscreen allow="autoplay; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>`;
-  } else {
-    screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>Unknown source format</p></div>`;
-  }
-}
-
-function playKurotoSource(url, btn) {
-  document.querySelectorAll('.source-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  playKurotoUrl(document.getElementById('playerScreen'), url);
-}
-window.playKurotoSource = playKurotoSource;
-
-function closePlayer() {
-  destroyHls();
-  document.getElementById('playerScreen').innerHTML = '';
-  document.getElementById('playerOverlay').classList.remove('open');
   document.body.style.overflow = '';
 }
 
