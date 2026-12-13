@@ -213,13 +213,14 @@ function closeDetail() {
   document.body.style.overflow = '';
 }
 
-// Player
+// Player — uses Kuroto API
+const categoryLabels = { 'h-sub': 'HardSub', 's-sub': 'SoftSub', 'e-sub': 'Embed (Sub)', 'dub': 'Dub', 'e-dub': 'Embed (Dub)' };
+
 async function launchPlayer(anilistId, ep = 1) {
   closeDetail();
   const overlay = document.getElementById('playerOverlay');
   const titleEl = document.getElementById('playerTitle');
   const screen = document.getElementById('playerScreen');
-  const sidebar = document.getElementById('playerSidebar');
   const sources = document.getElementById('playerSources');
   overlay.classList.add('open');
   document.body.style.overflow = 'hidden';
@@ -227,44 +228,54 @@ async function launchPlayer(anilistId, ep = 1) {
   try {
     const m = await Store.cached(`detail-${anilistId}`, () => AL.getById(anilistId));
     const title = getTitle(m);
-    const epCount = m.episodes || m.nextAiringEpisode?.episode - 1 || 12;
     titleEl.textContent = `${title} — Episode ${ep}`;
 
-    // Episode sidebar
+    screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">hourglass_top</span><p>Loading sources...</p></div>`;
+    sources.innerHTML = '<span class="label">Loading...</span>';
+
+    const [epData, watchData] = await Promise.all([
+      Kuroto.episodes(anilistId),
+      Kuroto.watch(anilistId, ep)
+    ]);
+
+    // Fill episode list from Kuroto data or fallback to AniList count
     const epListEl = document.getElementById('playerEpList');
-    epListEl.innerHTML = Array.from({length: Math.min(epCount, 50)}, (_, i) => `
-      <div class="ep-row ${i+1 === ep ? 'active' : ''}" onclick="launchPlayer(${anilistId}, ${i+1})">
-        <span class="ep-num">${i+1}</span>
-        <div class="ep-info"><h4>Episode ${i+1}</h4></div>
-      </div>`).join('');
+    if (epData?.episodes?.length) {
+      epListEl.innerHTML = epData.episodes.map(e => `
+        <div class="ep-row ${e.number === ep ? 'active' : ''}" onclick="launchPlayer(${anilistId}, ${e.number})">
+          <span class="ep-num">${e.number}</span>
+          <div class="ep-info"><h4>${e.title || 'Episode ' + e.number}</h4></div>
+        </div>`).join('');
+    } else {
+      const epCount = m.episodes || m.nextAiringEpisode?.episode - 1 || 12;
+      epListEl.innerHTML = Array.from({length: Math.min(epCount, 50)}, (_, i) => `
+        <div class="ep-row ${i+1 === ep ? 'active' : ''}" onclick="launchPlayer(${anilistId}, ${i+1})">
+          <span class="ep-num">${i+1}</span>
+          <div class="ep-info"><h4>Episode ${i+1}</h4></div>
+        </div>`).join('');
+    }
 
-    if (Anivexa.available) {
-      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">hourglass_top</span><p>Loading sources...</p></div>`;
-      sources.innerHTML = '<span class="label">Loading providers...</span>';
-
-      const epData = await Anivexa.episodes(anilistId);
-      if (epData) {
-        const providers = Object.keys(epData).filter(k => !k.startsWith('_') && Array.isArray(epData[k]));
-        sources.innerHTML = `<span class="label">Source:</span>` +
-          providers.map((p, i) => `<button class="source-btn ${i===0?'active':''}" onclick="switchSource('${p}', ${anilistId}, ${ep}, this)">${p}</button>`).join('');
-
-        if (providers.length) {
-          await loadSource(providers[0], anilistId, ep);
-        } else {
-          screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources available for this title</p></div>`;
+    if (watchData && Object.keys(watchData).length) {
+      const allServers = [];
+      for (const cat of Object.keys(watchData)) {
+        for (const [name, url] of Object.entries(watchData[cat])) {
+          allServers.push({ cat, name, url, label: `${categoryLabels[cat] || cat}: ${name}` });
         }
+      }
+
+      if (allServers.length) {
+        sources.innerHTML = `<span class="label">Source:</span>` +
+          allServers.map((s, i) => {
+            const safeUrl = s.url.replace(/'/g, "\\'");
+            return `<button class="source-btn ${i===0?'active':''}" onclick="playKurotoSource('${safeUrl}', this)">${s.label}</button>`;
+          }).join('');
+        playKurotoUrl(screen, allServers[0].url);
       } else {
-        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>Couldn't reach the Anivexa API</p><button class="btn btn-glass btn-sm" onclick="configAnivexa()"><span class="material-symbols-rounded">settings</span> Configure API</button></div>`;
+        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources available for this episode</p></div>`;
         sources.innerHTML = '';
       }
     } else {
-      screen.innerHTML = `<div class="player-placeholder">
-        <span class="material-symbols-rounded" style="font-size:72px;color:var(--accent)">play_circle</span>
-        <p style="max-width:360px;text-align:center;line-height:1.6">Connect your Anivexa API to enable streaming.<br>
-        <button class="btn btn-glass btn-sm" style="margin-top:12px" onclick="configAnivexa()">
-          <span class="material-symbols-rounded">settings</span> Configure API
-        </button></p>
-      </div>`;
+      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No sources found for this episode</p></div>`;
       sources.innerHTML = '';
     }
   } catch (err) {
@@ -278,105 +289,36 @@ function destroyHls() {
   if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
 }
 
-function pickStream(data) {
-  const list = data?.sources || data?.streams || data?.data?.sources || [];
-  if (Array.isArray(list) && list.length) {
-    const s = list.find(x => x.isM3U8 || x.type === 'hls' || /\.m3u8/.test(x.url || x.file || '')) || list[0];
-    return { url: s.url || s.file, hls: !!(s.isM3U8 || s.type === 'hls' || /\.m3u8/.test(s.url || s.file || '')) };
-  }
-  const direct = data?.url || data?.stream || data?.hls || data?.m3u8;
-  if (direct) return { url: direct, hls: /\.m3u8/.test(direct) || !!data?.hls || !!data?.m3u8 };
-  return null;
+function isEmbedUrl(url) {
+  return /^https?:\/\//.test(url) && !/\/api\/proxy/.test(url) && !/\/e\//.test(url);
 }
 
-function pickSubs(data) {
-  const subs = data?.subtitles || data?.tracks || [];
-  return Array.isArray(subs) ? subs.filter(t => (t.url || t.file) && (!t.kind || /caption|subtitle/i.test(t.kind))) : [];
-}
-
-function playStream(screen, stream, subs) {
+function playKurotoUrl(screen, url) {
   destroyHls();
-  const video = document.createElement('video');
-  video.controls = true; video.autoplay = true; video.playsInline = true;
-  video.crossOrigin = 'anonymous';
-  subs.forEach((t, i) => {
-    const tr = document.createElement('track');
-    tr.kind = 'subtitles'; tr.src = t.url || t.file;
-    tr.label = t.lang || t.label || `Sub ${i + 1}`;
-    if (i === 0 || t.default) tr.default = true;
-    video.appendChild(tr);
-  });
-  screen.innerHTML = '';
-  screen.appendChild(video);
-
-  if (stream.hls && window.Hls && Hls.isSupported()) {
-    hlsInstance = new Hls({ enableWorker: true });
-    hlsInstance.loadSource(stream.url);
-    hlsInstance.attachMedia(video);
-    hlsInstance.on(Hls.Events.ERROR, (_, d) => {
-      if (d.fatal) {
-        destroyHls();
-        screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--hot)">error</span><p>This source failed to play. Try another source.</p></div>`;
-      }
-    });
+  if (url.startsWith('/e/') || url.startsWith('/api/proxy')) {
+    // Kuroto's own player or proxied HLS — prefix with Kuroto base
+    const fullUrl = Kuroto.base + url;
+    screen.innerHTML = `<iframe src="${fullUrl}" style="width:100%;height:100%;border:none" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`;
+  } else if (isEmbedUrl(url)) {
+    // External embed (MegaPlay, Ani.pm, VidNest, etc.)
+    screen.innerHTML = `<iframe src="${url}" style="width:100%;height:100%;border:none" allowfullscreen allow="autoplay; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>`;
   } else {
-    video.src = stream.url; // Safari plays HLS natively; MP4 works everywhere
+    screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>Unknown source format</p></div>`;
   }
 }
 
-async function loadSource(provider, anilistId, ep) {
-  const screen = document.getElementById('playerScreen');
-  destroyHls();
-  screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">hourglass_top</span><p>Loading ${provider}...</p></div>`;
-  try {
-    const data = await Anivexa.watch(provider, anilistId, 'sub', `${provider}-${ep}`);
-    const stream = pickStream(data);
-    if (stream?.url) {
-      playStream(screen, stream, pickSubs(data));
-    } else if (data?.embed) {
-      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--accent)">link</span><p>This source only offers an external player</p><a href="${data.embed}" target="_blank" rel="noopener" class="btn btn-glass btn-sm" style="margin-top:8px">Open Player</a></div>`;
-    } else {
-      screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--text-3)">cloud_off</span><p>No stream found for this episode. Try another source.</p></div>`;
-    }
-  } catch {
-    screen.innerHTML = `<div class="player-placeholder"><span class="material-symbols-rounded" style="font-size:56px;color:var(--hot)">error</span><p>Failed to load source</p></div>`;
-  }
-}
-
-async function switchSource(provider, anilistId, ep, btn) {
+function playKurotoSource(url, btn) {
   document.querySelectorAll('.source-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
-  await loadSource(provider, anilistId, ep);
+  playKurotoUrl(document.getElementById('playerScreen'), url);
 }
+window.playKurotoSource = playKurotoSource;
 
 function closePlayer() {
   destroyHls();
   document.getElementById('playerScreen').innerHTML = '';
   document.getElementById('playerOverlay').classList.remove('open');
   document.body.style.overflow = '';
-}
-
-function configAnivexa() {
-  const screen = document.getElementById('playerScreen');
-  let current = '';
-  try { current = localStorage.getItem('kv_anivexa_url') || ''; } catch {}
-  screen.innerHTML = `<form class="player-placeholder" id="apiForm" style="width:min(420px,90%)">
-    <span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">settings</span>
-    <label for="apiUrl" style="font-size:14px">Anivexa API URL</label>
-    <input id="apiUrl" type="url" placeholder="https://your-anivexa.example.com" value="${current}"
-      style="width:100%;padding:10px 14px;background:var(--bg-2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-0);font:400 14px var(--font)">
-    <div style="display:flex;gap:8px">
-      <button type="submit" class="btn btn-accent btn-sm">Save</button>
-      <button type="button" class="btn btn-glass btn-sm" id="apiClear">Clear</button>
-    </div>
-  </form>`;
-  const save = val => {
-    const clean = val.trim().replace(/\/+$/, '');
-    try { clean ? localStorage.setItem('kv_anivexa_url', clean) : localStorage.removeItem('kv_anivexa_url'); } catch {}
-    toast(clean ? 'Anivexa API saved. Pick an episode to play.' : 'Anivexa API cleared');
-  };
-  document.getElementById('apiForm').addEventListener('submit', e => { e.preventDefault(); save(document.getElementById('apiUrl').value); });
-  document.getElementById('apiClear').addEventListener('click', () => { document.getElementById('apiUrl').value = ''; save(''); });
 }
 
 // Utils

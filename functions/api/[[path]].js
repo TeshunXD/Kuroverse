@@ -1,5 +1,5 @@
-// Cloudflare Pages Function: proxies /api/* to the Anivexa instance set in ANIVEXA_URL
-export async function onRequest({ request, env, params }) {
+// Cloudflare Pages Function: proxies /api/* to the Kuroto API
+export async function onRequest({ request, params }) {
   const cors = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
@@ -8,11 +8,7 @@ export async function onRequest({ request, env, params }) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: cors });
 
-  const base = (env.ANIVEXA_URL || '').replace(/\/+$/, '');
-  if (!base) {
-    return Response.json({ error: 'ANIVEXA_URL is not set' }, { status: 503, headers: cors });
-  }
-
+  const base = 'https://kuroto.vercel.app/api';
   const path = Array.isArray(params.path) ? params.path.join('/') : (params.path || '');
   const url = new URL(request.url);
   const target = `${base}/${path}${url.search}`;
