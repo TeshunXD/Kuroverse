@@ -16,9 +16,10 @@ Home (featured deck, continue watching, newly released, trending, this season, r
 
 `public/src/js/player.js` is one player for every source Kuroto returns:
 
-- **Direct HLS streams** (HD servers) play in the built-in player, which has full controls: quality, audio language, subtitles (SRT/VTT/ASS), subtitle size/background/timing, speed, skip intro/outro, chapters on the seek bar, resume, auto next, PiP, theater mode, fullscreen, keyboard shortcuts (press `?`) and touch gestures.
-- **Embeds** (MegaPlay, VidNest, etc.) play inside their own iframe with their own controls. Episode navigation, server switching and the SUB/DUB toggle still work around them.
-- Each direct stream is checked first (manifest, playlist and decryption key). If a server fails at startup or mid-playback, the player switches to the next one automatically and keeps your position. "Not working? Next server" switches manually.
+- **One player.** It picks a source for you (Auto) and quietly moves to the next one if a source fails at startup or mid-episode, keeping your place. While that happens you only see "Loading episode N". The **Source** button under the video shows what is playing and why any other source was skipped, lets you pin a source, and has "Try another source".
+- **Direct HLS streams** (HD sources) use the built-in controls: quality, audio language, subtitles (SRT/VTT/ASS), subtitle size/background/timing, speed, skip intro/outro, chapters on the seek bar, resume, auto next, PiP, theater mode, fullscreen, keyboard shortcuts (press `?`) and touch gestures.
+- **MegaPlay** is driven through its player API: Space/K, J/L, arrow keys, M and 0–9 work on it, resume jumps to where you left off, progress saves, and auto next fires when the episode ends. Its own control bar stays visible inside the frame, and volume, quality, subtitles and speed for it are set there.
+- **Other embeds** (VidNest etc.) have no API, so they use their own controls; episode navigation, source choice and SUB/DUB still work around them.
 
 Watch progress and player settings are saved in the browser's localStorage.
 

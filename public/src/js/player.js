@@ -188,20 +188,17 @@ const Player = (() => {
               <button class="kp-btn" data-act="prev" data-ref="prevEp">${ic('skip_previous')}<span>Prev</span></button>
               <button class="kp-btn" data-act="next" data-ref="nextEp"><span>Next</span>${ic('skip_next')}</button>
             </div>
-            <div class="kp-now" data-ref="now"></div>
+            <div class="kp-source" data-ref="source">
+              <button class="kp-btn kp-src-btn" data-act="sourceMenu" data-ref="srcBtn" aria-haspopup="true" aria-expanded="false" title="Video source">
+                ${ic('cell_tower')}<span class="kp-src-label" data-ref="srcLabel">Auto</span>${ic('expand_more')}
+              </button>
+              <div class="kp-src-menu" data-ref="srcMenu" role="menu" aria-label="Video source"></div>
+            </div>
             <div class="kp-toggles">
               <label class="kp-toggle"><input type="checkbox" data-pref="autoNext"><span>Auto next</span></label>
-              <label class="kp-toggle"><input type="checkbox" data-pref="autoSkipIntro"><span>Auto skip intro</span></label>
-              <label class="kp-toggle"><input type="checkbox" data-pref="autoSkipOutro"><span>Auto skip outro</span></label>
+              <label class="kp-toggle kp-skip-pref"><input type="checkbox" data-pref="autoSkipIntro"><span>Auto skip intro</span></label>
+              <label class="kp-toggle kp-skip-pref"><input type="checkbox" data-pref="autoSkipOutro"><span>Auto skip outro</span></label>
             </div>
-          </div>
-          <div class="kp-servers-wrap">
-            <div class="kp-servers-head">
-              <h3>Servers</h3>
-              <span class="kp-servers-hint" data-ref="serversHint"></span>
-              <button class="kp-btn kp-btn-ghost" data-act="nextServer" data-ref="nextServer">${ic('swap_horiz')}<span>Not working? Next server</span></button>
-            </div>
-            <div class="kp-servers" data-ref="servers"></div>
           </div>
         </div>
         <aside class="kp-eps">
@@ -261,7 +258,7 @@ const Player = (() => {
     renderServers();
     renderEpisodes();
     updateEpNav();
-    setStatus('loading', `Loading episode ${ep}`, 'Fetching servers…');
+    setStatus('loading', `Loading episode ${ep}`, '');
 
     const mediaP = (S.media ? Promise.resolve(S.media) : Store.cached(`detail-${animeId}`, () => AL.getById(animeId))).catch(() => null);
     const epsP = loadEpisodes(animeId);
@@ -298,7 +295,7 @@ const Player = (() => {
     S.subsVisible = !!Store.prefs.subsOn[S.lang];
     renderLang();
     renderServers();
-    setStatus('loading', 'Finding the best server…', 'Checking direct streams');
+    setStatus('loading', `Loading episode ${ep}`, '');
     runHealthChecks(tok);
 
     const pick = await pickServer(tok, S.lang);
@@ -332,6 +329,7 @@ const Player = (() => {
 
   function escape() {
     if (el.keys?.classList.contains('show')) { toggleKeys(false); return; }
+    if (el.source?.classList.contains('open')) { closeSrcMenu(); el.srcBtn.focus(); return; }
     if (S.menu) { closeMenu(); return; }
     if (el.nextCard?.classList.contains('show')) { hideNextCard(); return; }
     close();
@@ -381,7 +379,7 @@ const Player = (() => {
           if (!payload) continue;
           out.push({ id: 's' + n++, kind: 'native', lang, cat, name, label: name, tag: TAG_OF[cat] || 'Direct', payload, stream: Kuroto.abs(payload.stream), health: 'pending', reason: '' });
         } else if (/^https:\/\//i.test(url)) {
-          out.push({ id: 's' + n++, kind: 'embed', lang, cat, name, label: name, tag: 'Embed', url, health: 'unknown', reason: '' });
+          out.push({ id: 's' + n++, kind: 'embed', lang, cat, name, label: name, tag: 'Embed', url, bridge: bridgeOf(url), health: 'unknown', reason: '' });
         }
       }
     }
@@ -483,9 +481,6 @@ const Player = (() => {
       const check = force => {
         if (tok !== S.token) return finish(null);
         const list = ordered(lang);
-        const direct = list.filter(s => s.kind === 'native');
-        const done = direct.filter(s => s.health !== 'pending').length;
-        if (S.current == null && direct.length) setStatus('loading', 'Finding the best server…', `Checked ${done} of ${direct.length} direct streams`);
         for (const s of list) {
           if (s.health === 'dead' || s.health === 'failed') continue;
           if (s.health === 'pending' && !force) return;
@@ -510,10 +505,9 @@ const Player = (() => {
     S.skipped = { intro: false, outro: false };
     S.startAt = opts.startAt || 0;
     renderServers();
-    renderNow();
     const ptok = S.playToken;
     if (server.kind === 'native') playNative(server, ptok, opts);
-    else playEmbed(server, ptok);
+    else playEmbed(server, ptok, opts);
   }
 
   function playNative(s, ptok, opts) {
@@ -524,7 +518,8 @@ const Player = (() => {
     const mark = m => m && Number.isFinite(+m.start) && Number.isFinite(+m.end) && +m.end > +m.start
       ? { start: +m.start, end: +m.end, title: String(m.title || '') } : null;
     S.marks = { intro: mark(s.payload.intro), outro: mark(s.payload.outro) };
-    setStatus('loading', `Connecting to ${s.label}`, s.tag);
+    el.root.classList.toggle('has-marks', !!(S.marks.intro || S.marks.outro));
+    setStatus('loading', `Loading episode ${S.ep}`, '');
     loadSubtitles(s.payload.subs, ptok);
     applyMediaPrefs();
     if (opts.resumed) showResume(S.startAt);
@@ -591,23 +586,24 @@ const Player = (() => {
     fail(s, d.details || (d.type === Hls.ErrorTypes.MEDIA_ERROR ? 'media_error' : 'failed'));
   }
 
-  function playEmbed(s, ptok) {
+  function playEmbed(s, ptok, opts = {}) {
     S.mode = 'embed';
     el.root.classList.add('is-embed');
     el.root.classList.remove('is-native');
+    el.root.classList.toggle('is-bridged', !!s.bridge);
     S.payload = null;
     S.marks = {};
-    setStatus('loading', `Loading ${s.label}`, 'Embedded server');
+    S.embedReady = false;
+    S.embedPaused = false;
+    S.pendingSeek = s.bridge && S.startAt > 5 ? S.startAt : 0;
+    setStatus('loading', `Loading episode ${S.ep}`, '');
     const f = document.createElement('iframe');
     f.src = s.url;
     f.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media; screen-wake-lock';
     f.allowFullscreen = true;
     f.title = `${s.label} player`;
     f.addEventListener('load', () => {
-      if (ptok !== S.playToken) return;
-      clearTimer('startup');
-      S.started = true;
-      setStatus(null);
+      if (ptok === S.playToken) embedStarted();
     });
     S.timers.startup = setTimeout(() => { if (ptok === S.playToken) fail(s, 'timeout'); }, 20000);
     el.frame.appendChild(f);
@@ -628,31 +624,31 @@ const Player = (() => {
 
   function fail(s, reason) {
     if (s !== S.current) return;
-    const at = S.mode === 'native' ? (S.started ? el.video.currentTime : S.startAt) : 0;
+    const at = currentTime() || S.startAt;
     s.health = 'failed';
     s.reason = reason;
     teardownPlayback();
     const next = ordered(S.lang).find(x => x !== s && x.health !== 'dead' && x.health !== 'failed');
     renderServers();
     if (!next) { allFailed(); return; }
-    setStatus('switch', `${s.label} didn't work`, `${reasonText(reason)}. Switching to ${next.label}…`);
+    // Move on quietly; the source menu shows what failed and why.
+    setStatus('loading', `Loading episode ${S.ep}`, '');
     const tok = S.token, ptok = S.playToken;
     setTimeout(() => {
-      if (tok === S.token && ptok === S.playToken) play(next, { startAt: next.kind === 'native' ? at : 0 });
-    }, 900);
+      if (tok === S.token && ptok === S.playToken) play(next, { startAt: at });
+    }, 250);
   }
 
   function allFailed() {
     S.current = null;
     renderServers();
-    renderNow();
     const other = S.lang === 'sub' ? 'dub' : 'sub';
-    const actions = [{ act: 'retry', label: 'Retry all servers', primary: true }];
+    const actions = [{ act: 'retry', label: 'Try again', primary: true }];
     if (S.servers.some(s => s.lang === other && s.health !== 'dead' && s.health !== 'failed')) {
       actions.push({ act: 'otherLang', label: `Try ${other.toUpperCase()} instead` });
     }
-    setStatus('error', `No working server for episode ${S.ep}`,
-      'Every server failed its check. Servers often recover within minutes — retry, or pick one below to force it.', actions);
+    setStatus('error', `Episode ${S.ep} won't play right now`,
+      'None of the sources could play it. They often recover within a few minutes. Try again, or pick a source from the Source menu below.', actions);
   }
 
   function teardownPlayback() {
@@ -680,9 +676,11 @@ const Player = (() => {
     S.subIdx = -1;
     S.subKey = '';
     S.embedTime = null;
+    S.embedReady = false;
+    S.pendingSeek = 0;
     S.scrub = null;
     if (el.root) {
-      el.root.classList.remove('is-native', 'is-embed', 'is-paused', 'is-buffering');
+      el.root.classList.remove('is-native', 'is-embed', 'is-bridged', 'has-marks', 'is-paused', 'is-buffering');
       el.skip.classList.remove('show');
       el.resume.classList.remove('show');
       el.subsTop.textContent = '';
@@ -703,24 +701,24 @@ const Player = (() => {
       Store.setPref('preferred', { ...Store.prefs.preferred, [s.lang]: s.name });
       if (s.health === 'failed' || s.health === 'dead') { s.health = 'unknown'; s.reason = ''; }
     }
-    const at = S.mode === 'native' && S.started ? el.video.currentTime : S.startAt;
+    const at = currentTime() || S.startAt;
     if (s.lang !== S.lang) {
       S.lang = s.lang;
       Store.setPref('lang', s.lang);
       S.subsVisible = !!Store.prefs.subsOn[s.lang];
       renderLang();
     }
-    play(s, { startAt: s.kind === 'native' ? at : 0 });
+    play(s, { startAt: at });
   }
 
   function nextServer() {
     const list = ordered(S.lang).filter(s => s.health !== 'dead' && s.health !== 'failed');
-    if (!list.length) { toast('No other servers to try'); return; }
+    if (!list.length) { toast('No other sources to try'); return; }
     const i = list.indexOf(S.current);
     const next = list[(i + 1) % list.length];
-    if (next === S.current) { toast('This is the only working server'); return; }
-    if (S.current) toast(`Switching to ${next.label}`);
-    switchServer(next, false);
+    if (next === S.current) { toast('This is the only working source'); return; }
+    closeSrcMenu();
+    switchServer(next, true);
   }
 
   function setLang(lang) {
@@ -728,7 +726,7 @@ const Player = (() => {
       if (!S.servers.length) { Store.setPref('lang', lang); S.lang = lang; renderLang(); }
       return;
     }
-    if (!S.servers.some(s => s.lang === lang)) { toast(`No ${lang.toUpperCase()} servers for this episode`); return; }
+    if (!S.servers.some(s => s.lang === lang)) { toast(`No ${lang === 'dub' ? 'dub' : 'sub'} sources for this episode`); return; }
     Store.setPref('lang', lang);
     S.lang = lang;
     S.subsVisible = !!Store.prefs.subsOn[lang];
@@ -744,20 +742,19 @@ const Player = (() => {
         S.current = twin;
         applyAudioLang();
         renderServers();
-        renderNow();
         toast(lang === 'dub' ? 'English audio' : 'Japanese audio');
         return;
       }
     }
-    const at = S.mode === 'native' && S.started ? el.video.currentTime : 0;
+    const at = currentTime();
     teardownPlayback();
     S.current = null;
     renderServers();
-    setStatus('loading', `Switching to ${lang.toUpperCase()}`, 'Finding the best server…');
+    setStatus('loading', `Loading ${lang === 'dub' ? 'English dub' : 'subtitled version'}`, '');
     const tok = S.token;
     pickServer(tok, lang).then(s => {
       if (tok !== S.token || S.lang !== lang) return;
-      if (s) play(s, { startAt: s.kind === 'native' ? at : 0 }); else allFailed();
+      if (s) play(s, { startAt: at }); else allFailed();
     });
   }
 
@@ -921,7 +918,7 @@ const Player = (() => {
     if (!el.ccBtn) return;
     el.ccBtn.classList.toggle('on', S.subsVisible && S.subTracks.length > 0);
     el.ccBtn.disabled = !S.subTracks.length;
-    el.ccBtn.title = S.subTracks.length ? 'Subtitles (c)' : 'No subtitles for this server';
+    el.ccBtn.title = S.subTracks.length ? 'Subtitles (c)' : 'No subtitles on this source';
     el.subs.className = `kp-subs size-${Store.prefs.subSize}${Store.prefs.subBg ? ' with-bg' : ''}`;
   }
 
@@ -1084,31 +1081,45 @@ const Player = (() => {
 
   function renderServers() {
     const list = ordered(S.lang);
-    const label = { ok: 'Working', pending: 'Checking…' };
-    el.servers.innerHTML = list.length ? list.map(s => {
-      const state = s === S.current ? 'current' : s.health;
-      const why = s.health === 'dead' || s.health === 'failed' ? reasonText(s.reason)
-        : s.kind === 'embed' ? 'Embed' : label[s.health] || '';
-      return `<button class="kp-srv is-${state} is-${s.health}" data-server="${s.id}" title="${esc(why)}">
-        <span class="kp-dot"></span>
-        <span class="kp-srv-text"><span class="kp-srv-name">${esc(s.label)}</span><span class="kp-srv-tag">${esc(s === S.current ? 'Playing' : why)}</span></span>
-        ${s.kind === 'native' ? `<span class="kp-srv-badge" title="Full player controls">HD</span>` : ''}
+    const auto = !Store.prefs.preferred[S.lang];
+    const cur = S.current;
+    el.srcLabel.textContent = cur ? (auto ? `Auto · ${cur.label}` : cur.label) : (list.length ? 'Auto' : 'Source');
+    const status = x => x === cur ? 'Playing'
+      : x.health === 'dead' || x.health === 'failed' ? reasonText(x.reason)
+      : x.health === 'pending' ? 'Checking…'
+      : x.health === 'ok' ? 'Ready' : 'Not checked yet';
+    const opt = x => `<button class="kp-src-opt is-${x === cur ? 'current' : x.health}" role="menuitemradio" aria-checked="${!auto && x === cur}" data-server="${x.id}">
+        ${ic(!auto && x === cur ? 'radio_button_checked' : 'radio_button_unchecked')}
+        <span class="kp-src-text"><b>${esc(x.label)}</b><small>${esc(status(x))}</small></span>
+        <span class="kp-src-kind">${x.kind === 'native' ? 'Full controls' : x.bridge ? 'Keyboard works' : 'Its own controls'}</span>
       </button>`;
-    }).join('') : `<div class="kp-empty">${S.servers.length ? `No ${S.lang.toUpperCase()} servers` : 'Looking for servers…'}</div>`;
-    const direct = list.filter(s => s.kind === 'native');
-    const ok = direct.filter(s => s.health === 'ok').length;
-    const pending = direct.filter(s => s.health === 'pending').length;
-    const embeds = list.length - direct.length;
-    el.serversHint.textContent = !list.length ? ''
-      : `${pending ? 'Checking direct streams…' : `${ok} of ${direct.length} direct streams working`}${embeds ? ` · ${embeds} embeds` : ''}`;
-    el.nextServer.disabled = list.filter(s => s.health !== 'dead' && s.health !== 'failed').length < 2;
+    const usable = list.filter(x => x.health !== 'dead' && x.health !== 'failed').length;
+    el.srcMenu.innerHTML = list.length ? `
+      <button class="kp-src-opt kp-src-auto" role="menuitemradio" aria-checked="${auto}" data-src="auto">
+        ${ic(auto ? 'radio_button_checked' : 'radio_button_unchecked')}
+        <span class="kp-src-text"><b>Auto</b><small>Plays the best working source and moves on if one fails</small></span>
+      </button>
+      <div class="kp-src-sep"></div>
+      ${list.map(opt).join('')}
+      <button class="kp-src-try" data-act="nextServer" ${usable < 2 ? 'disabled' : ''}>${ic('swap_horiz')}<span>Try another source</span></button>`
+      : `<div class="kp-empty">${S.servers.length ? `No ${S.lang === 'dub' ? 'dub' : 'sub'} sources for this episode` : 'Looking for sources…'}</div>`;
   }
 
-  function renderNow() {
-    const s = S.current;
-    el.now.innerHTML = s
-      ? `${ic(s.kind === 'native' ? 'hd' : 'web_asset')}<span>${esc(s.label)}</span><small>${s.kind === 'native' ? 'Full controls' : 'Embedded — use its own controls'}</small>`
-      : '';
+
+  function toggleSrcMenu(force) {
+    const open = force ?? !el.source.classList.contains('open');
+    el.source.classList.toggle('open', open);
+    el.srcBtn.setAttribute('aria-expanded', open);
+    if (open) renderServers();
+  }
+  function closeSrcMenu() { toggleSrcMenu(false); }
+
+  function useAuto() {
+    closeSrcMenu();
+    if (!Store.prefs.preferred[S.lang]) return;
+    Store.setPref('preferred', { ...Store.prefs.preferred, [S.lang]: '' });
+    const best = ordered(S.lang).find(x => x.health !== 'dead' && x.health !== 'failed');
+    if (best && best !== S.current) switchServer(best, false); else renderServers();
   }
 
   function setStatus(kind, title = '', text = '', actions = []) {
@@ -1288,13 +1299,48 @@ const Player = (() => {
   }
 
   // ---------- controls ----------
+  // Embeds with a host API (MegaPlay) take the same commands as our own video.
+  function bridgeOf(url) {
+    try { return /(^|\.)megaplay\.buzz$/i.test(new URL(url).hostname) ? 'megaplay' : null; } catch { return null; }
+  }
+  function bridged() { return S.mode === 'embed' && !!S.current?.bridge && S.embedReady; }
+  function sendEmbed(msg) {
+    const f = el.frame.querySelector('iframe');
+    if (!f?.contentWindow) return;
+    try { f.contentWindow.postMessage(msg, new URL(f.src).origin); } catch {}
+  }
+  // Paused if we asked for it, or if the host has stopped reporting progress (paused from its own controls).
+  function embedPaused() { return S.embedPaused || Date.now() - (S.embedTick || 0) > 2000; }
+  function currentTime() {
+    if (S.mode === 'native' && S.started) return el.video.currentTime || 0;
+    if (S.mode === 'embed' && S.embedTime) return S.embedTime.t || 0;
+    return 0;
+  }
+  function toggleMute() {
+    if (bridged()) { sendEmbed({ cmd: 'MUTE' }); flash('volume_mute', 'Mute'); return; }
+    if (S.mode !== 'native') return;
+    el.video.muted = !el.video.muted;
+    flash(el.video.muted ? 'volume_off' : 'volume_up');
+  }
+
   function togglePlay() {
+    if (bridged()) {
+      sendEmbed({ cmd: 'PLAY_TOGGLE' });
+      // The host only reports time while playing, so track the state we asked for.
+      S.embedPaused = !embedPaused();
+      S.embedToggledAt = Date.now();
+      if (!S.embedPaused) S.embedTick = Date.now();
+      flash(S.embedPaused ? 'pause' : 'play_arrow');
+      if (S.embedPaused) saveProgressNow();
+      return;
+    }
     if (S.mode !== 'native' || !S.started) return;
     const v = el.video;
     if (v.paused || v.ended) { tryPlay(S.playToken); flash('play_arrow'); } else { v.pause(); flash('pause'); }
   }
 
   function seekTo(t) {
+    if (bridged()) { sendEmbed({ cmd: 'SEEK', value: Math.max(0, t) }); S.ended = false; return; }
     const v = el.video, d = v.duration;
     if (!Number.isFinite(d)) return;
     v.currentTime = Math.max(0, Math.min(d - 0.25, t));
@@ -1302,6 +1348,11 @@ const Player = (() => {
   }
 
   function seekBy(dt) {
+    if (bridged()) {
+      sendEmbed({ cmd: 'SEEK', value: dt, skip: true });
+      flash(dt < 0 ? 'fast_rewind' : 'fast_forward', `${dt > 0 ? '+' : ''}${dt}s`);
+      return;
+    }
     if (S.mode !== 'native' || !S.started) return;
     seekTo(el.video.currentTime + dt);
     flash(dt < 0 ? 'fast_rewind' : 'fast_forward', `${dt > 0 ? '+' : ''}${dt}s`);
@@ -1381,8 +1432,8 @@ const Player = (() => {
         artwork: cover ? [{ src: cover, sizes: '460x650', type: 'image/jpeg' }] : [],
       });
       const handlers = {
-        play: () => tryPlay(S.playToken),
-        pause: () => el.video.pause(),
+        play: () => { if (bridged()) { if (embedPaused()) togglePlay(); } else tryPlay(S.playToken); },
+        pause: () => { if (bridged()) { if (!embedPaused()) togglePlay(); } else el.video.pause(); },
         seekbackward: () => seekBy(-10),
         seekforward: () => seekBy(10),
         seekto: d => { if (d.seekTime != null) seekTo(d.seekTime); },
@@ -1403,8 +1454,10 @@ const Player = (() => {
       if (e.target.closest('.kp-menu')) { onMenuClick(e); return; }
       const lang = e.target.closest('[data-lang]');
       if (lang) { setLang(lang.dataset.lang); return; }
+      if (e.target.closest('[data-src="auto"]')) { useAuto(); return; }
       const srv = e.target.closest('[data-server]');
-      if (srv) { switchServer(S.servers.find(s => s.id === srv.dataset.server), true); return; }
+      if (srv) { closeSrcMenu(); const x = S.servers.find(s => s.id === srv.dataset.server); if (x !== S.current) switchServer(x, true); else { Store.setPref('preferred', { ...Store.prefs.preferred, [x.lang]: x.name }); renderServers(); } return; }
+      if (el.source.classList.contains('open') && !e.target.closest('.kp-source')) closeSrcMenu();
       const epBtn = e.target.closest('[data-ep]');
       if (epBtn) { launch(S.animeId, +epBtn.dataset.ep); return; }
       const range = e.target.closest('[data-range]');
@@ -1559,7 +1612,7 @@ const Player = (() => {
       case 'fwd10': seekBy(10); break;
       case 'next': goEp(1); break;
       case 'prev': goEp(-1); break;
-      case 'mute': el.video.muted = !el.video.muted; break;
+      case 'mute': toggleMute(); break;
       case 'cc': if (S.subTracks.length) setSubsVisible(!S.subsVisible); break;
       case 'settings': S.menu ? closeMenu() : openMenu(); break;
       case 'pip': togglePip(); break;
@@ -1568,6 +1621,7 @@ const Player = (() => {
       case 'skip': if (S.skipTarget != null) seekTo(S.skipTarget); el.skip.classList.remove('show'); break;
       case 'restart': seekTo(0); el.resume.classList.remove('show'); break;
       case 'nextServer': nextServer(); break;
+      case 'sourceMenu': toggleSrcMenu(); break;
       case 'retry': retryAll(); break;
       case 'otherLang': setLang(S.lang === 'sub' ? 'dub' : 'sub'); break;
       case 'playNext': { const n = adjacentEp(1); hideNextCard(); if (n != null) launch(S.animeId, n); break; }
@@ -1586,13 +1640,42 @@ const Player = (() => {
     if (!d || typeof d !== 'object') return;
     const p = d.data && typeof d.data === 'object' ? { ...d, ...d.data } : d;
     const ev = String(p.event || p.type || p.action || '').toLowerCase();
+    if (ev === 'player_ready') {
+      S.embedReady = true;
+      embedStarted();
+      if (S.current?.bridge && S.pendingSeek > 0) {
+        const at = S.pendingSeek;
+        S.pendingSeek = 0;
+        sendEmbed({ cmd: 'SEEK', value: at });
+        showResume(at);
+      }
+      return;
+    }
     const t = Number(p.currentTime ?? p.time ?? p.position);
     const dur = Number(p.duration);
     if (Number.isFinite(t) && Number.isFinite(dur) && dur > 0) {
+      const prevT = S.embedTime;
       S.embedTime = { t, d: dur };
+      if (ev === 'time') {
+        const moved = prevT && Math.abs(t - prevT.t) > 0.2;
+        if (moved) S.embedTick = Date.now();
+        if (moved && Date.now() - (S.embedToggledAt || 0) > 1500) S.embedPaused = false;
+        embedStarted();
+      }
+      if (S.ended && t < dur - 2) { S.ended = false; hideNextCard(); }
       if (Date.now() - S.lastSave > 5000) saveProgressNow();
     }
-    if (/^(ended|complete|completed|finish|finished|video_ended|end)$/.test(ev)) onEnded();
+    if (ev === 'pause') { S.embedPaused = true; saveProgressNow(); }
+    if (/^(ended|complete|completed|finish|finished|video_ended|end)$/.test(ev)) { S.embedPaused = true; onEnded(); }
+  }
+
+  function embedStarted() {
+    if (S.started) return;
+    S.started = true;
+    clearTimer('startup');
+    const s = S.current;
+    if (s && s.health !== 'ok') { s.health = 'ok'; s.reason = ''; renderServers(); }
+    setStatus(null);
   }
 
   function onKey(e) {
@@ -1619,7 +1702,7 @@ const Player = (() => {
       case 'l': case 'L': seekBy(10); break;
       case 'ArrowUp': if (native) changeVolume(0.05); else handled = false; break;
       case 'ArrowDown': if (native) changeVolume(-0.05); else handled = false; break;
-      case 'm': case 'M': el.video.muted = !el.video.muted; flash(el.video.muted ? 'volume_off' : 'volume_up'); break;
+      case 'm': case 'M': toggleMute(); break;
       case 'f': case 'F': toggleFullscreen(); break;
       case 'c': case 'C': act('cc'); if (S.subTracks.length) flash('closed_caption', S.subsVisible ? 'Subtitles on' : 'Subtitles off'); break;
       case 's': case 'S': if (el.skip.classList.contains('show')) act('skip'); break;
@@ -1632,6 +1715,7 @@ const Player = (() => {
       case '>': case '.': if (native && e.shiftKey || k === '>') { const i = RATES.indexOf(el.video.playbackRate); if (i >= 0 && i < RATES.length - 1) setRate(RATES[i + 1]); } else handled = false; break;
       default:
         if (/^[0-9]$/.test(k) && native) seekTo(el.video.duration * (+k / 10));
+        else if (/^[0-9]$/.test(k) && bridged() && S.embedTime) seekTo(S.embedTime.d * (+k / 10));
         else handled = false;
     }
     if (handled) e.preventDefault();
