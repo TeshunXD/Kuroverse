@@ -85,3 +85,28 @@ test('player view and clock formatting work independently of browser playback', 
   assert.equal(util('fmt(65)'), '1:05');
   assert.equal(util('fmt(NaN)'), '0:00');
 });
+
+test('player resume and seek enforce finite media boundaries', async () => {
+  const run = await load('player-utils.js');
+  assert.equal(run('resumeTime({t:120,d:1200})'), 120);
+  assert.equal(run('resumeTime({t:5,d:1200})'), 0);
+  assert.equal(run('resumeTime({t:1190,d:1200})'), 0);
+  assert.equal(run('seekTarget(99,20)'), 19.75);
+  assert.equal(run('seekTarget(NaN,20)'), null);
+  assert.equal(run('seekTarget(1,0)'), null);
+  assert.equal(run('clampVolume(2)'), 1);
+});
+test('episode list tolerates unsorted data and blocks unaired episodes', async () => {
+  const run = await load('player-utils.js');
+  assert.equal(run('episodeListFor(null,[{number:3},{number:1}],1).length'), 3);
+  assert.equal(run('episodeListFor({episodes:999999999},[],1).length'), 1);
+  assert.equal(run("episodeListFor({status:'NOT_YET_RELEASED',episodes:3},[],1).every(e=>e.upcoming)"), true);
+  assert.equal(run('adjacentEpisode(episodeListFor({episodes:3,nextAiringEpisode:{episode:3}},[],2),2,1)'), null);
+});
+test('watch progress rejects nonfinite values and clamps overshoot', async () => {
+  const run = await load('store.js',{localStorage:storage(),sessionStorage:storage()});
+  run('Store.saveProgress(1,1,Infinity,10)');
+  assert.equal(run('Store.epProgress(1,1)'), null);
+  run('Store.saveProgress(1,1,40,10)');
+  assert.equal(run('Store.epProgress(1,1).t'),10);
+});

@@ -38,3 +38,5 @@ Run regression tests using Node 22: `node --experimental-vm-modules --test tests
 Each route controller now lives in its own `page-*.js` file; `page-common.js` owns shared page lifecycle, grids and navigation UI. `pages.js` re-exports these controllers for the app entry point.
 
 `GET /api/health` checks whether the Worker responds and its static asset binding is configured. It does not test external providers or video playback.
+
+Browser smoke tests run in Chromium at desktop and mobile viewport sizes, with synthetic metadata and mocked empty playback responses. They exercise navigation, search, watchlist persistence, episode selection, and player error recovery without contacting a streaming service.

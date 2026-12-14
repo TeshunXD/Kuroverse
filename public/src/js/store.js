@@ -84,13 +84,14 @@ const Store = {
   },
 
   saveProgress(animeId, ep, t, d) {
-    if (!(d > 0) || !(t >= 0)) return;
+    if (!Number.isSafeInteger(animeId) || animeId <= 0 || !Number.isSafeInteger(ep) || ep <= 0 ||
+        !Number.isFinite(d) || !Number.isFinite(t) || d <= 0 || t < 0) return;
     const all = this.progress;
     const entry = all[animeId] || { eps: {} };
     entry.ep = ep;
     entry.at = Date.now();
     delete entry.hidden;
-    entry.eps[ep] = { t: Math.round(t), d: Math.round(d) };
+    entry.eps[ep] = { t: Math.round(Math.min(t, d)), d: Math.max(1, Math.round(d)) };
     all[animeId] = entry;
     const ids = Object.keys(all);
     if (ids.length > 60) {

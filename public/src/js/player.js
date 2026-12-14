@@ -5,7 +5,7 @@ import { Store } from './store.js';
 import { icon, img, toast } from './components.js';
 import { Subs } from './subs.js';
 import { ic, playerMarkup } from './player-view.js';
-import { fmt } from './player-utils.js';
+import { fmt, resumeTime, seekTarget, clampVolume, episodeListFor, adjacentEpisode } from './player-utils.js';
 // Kuroverse player: one control surface over Kuroto's direct HLS streams and third-party embeds.
 // On open every server is health-checked in parallel; the best healthy one plays, and any failure
 // (startup, mid-episode error, stall) moves to the next server automatically.
@@ -193,7 +193,7 @@ const Player = (() => {
     if (!pick) { allFailed(); return; }
     const saved = Store.epProgress(animeId, ep);
     // Resume unless barely started or already into the credits.
-    const startAt = saved && saved.t > 10 && saved.t < saved.d - Math.min(90, saved.d * 0.1) ? saved.t : 0;
+    const startAt = resumeTime(saved);
     play(pick, { startAt, resumed: startAt > 0 });
     } catch (err) {
       console.error('Player initialization failed', err);
@@ -243,24 +243,7 @@ const Player = (() => {
 
   // Episode numbers come from AniList (Kuroto's list can have gaps on long series); Kuroto adds titles and thumbnails.
   function episodeList() {
-    const m = S.media;
-    const known = S.episodes.filter(e => Number.isInteger(e.number));
-    const kurotoMax = known.length ? known[known.length - 1].number : 0;
-    const next = m?.nextAiringEpisode?.episode || null;
-    let total;
-    if (m?.episodes) total = m.episodes;
-    else if (m) total = Math.max(kurotoMax, next ? next - 1 : 0);
-    else total = kurotoMax;
-    total = Math.max(total, S.ep, 1);
-    const byNum = new Map(known.map(e => [e.number, e]));
-    const now = Date.now();
-    return Array.from({ length: total }, (_, i) => {
-      const n = i + 1;
-      const e = byNum.get(n) || { number: n, title: '', thumbnail: '', filler: false, recap: false, airDate: '' };
-      const air = e.airDate ? Date.parse(e.airDate) : NaN;
-      const upcoming = next != null ? n >= next : Number.isFinite(air) && air > now + 86400000;
-      return upcoming === !!e.upcoming ? e : { ...e, upcoming };
-    });
+    return episodeListFor(S.media, S.episodes, S.ep);
   }
 
   function buildServers(data) {
@@ -909,11 +892,7 @@ const Player = (() => {
 
   // ---------- episodes ----------
   function adjacentEp(delta) {
-    const nums = episodeList().filter(e => !e.upcoming).map(e => e.number);
-    const i = nums.indexOf(S.ep);
-    if (i >= 0) return nums[i + delta] ?? null;
-    const guess = S.ep + delta;
-    return guess >= 1 && nums.includes(guess) ? guess : null;
+    return adjacentEpisode(episodeList(), S.ep, delta);
   }
 
   function goEp(delta) {
@@ -1282,8 +1261,9 @@ const Player = (() => {
   function seekTo(t) {
     if (bridged()) { sendEmbed({ cmd: 'SEEK', value: Math.max(0, t) }); S.ended = false; return; }
     const v = el.video, d = v.duration;
-    if (!Number.isFinite(d)) return;
-    v.currentTime = Math.max(0, Math.min(d - 0.25, t));
+    const target = seekTarget(t, d);
+    if (target === null) return;
+    v.currentTime = target;
     S.ended = false;
   }
 
@@ -1302,7 +1282,7 @@ const Player = (() => {
   function changeVolume(dv) {
     const v = el.video;
     v.muted = false;
-    v.volume = Math.max(0, Math.min(1, Math.round((v.volume + dv) * 100) / 100));
+    v.volume = clampVolume(Math.round((v.volume + dv) * 100) / 100);
     flash(v.volume === 0 ? 'volume_off' : 'volume_up', `${Math.round(v.volume * 100)}%`);
   }
 
