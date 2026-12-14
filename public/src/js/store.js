@@ -46,7 +46,12 @@ const Store = {
       if (!isRecord(saved)) saved = {};
       this._prefs = { ...this.prefDefaults, ...saved };
       this._prefs.subsOn = { ...this.prefDefaults.subsOn, ...(saved.subsOn || {}) };
-      this._prefs.preferred = { ...this.prefDefaults.preferred, ...(saved.preferred || {}) };
+      this._prefs.preferred = { ...this.prefDefaults.preferred, ...(isRecord(saved.preferred) ? saved.preferred : {}) };
+      for (const lang of ['sub', 'dub']) {
+        if (typeof this._prefs.preferred[lang] !== 'string') this._prefs.preferred[lang] = '';
+      }
+      this._prefs.volume = Number.isFinite(saved.volume) ? Math.min(1, Math.max(0, saved.volume)) : this.prefDefaults.volume;
+      this._prefs.rate = Number.isFinite(saved.rate) && saved.rate > 0 ? Math.min(4, saved.rate) : this.prefDefaults.rate;
     }
     return this._prefs;
   },
@@ -66,7 +71,13 @@ const Store = {
       if (!isRecord(this._progress)) this._progress = {};
       for (const [id, entry] of Object.entries(this._progress)) {
         if (!/^\d+$/.test(id) || !isRecord(entry)) delete this._progress[id];
-        else if (!isRecord(entry.eps)) entry.eps = {};
+        else {
+          if (!isRecord(entry.eps)) entry.eps = {};
+          if (!Number.isSafeInteger(entry.ep) || entry.ep <= 0) delete this._progress[id];
+          else for (const [ep, value] of Object.entries(entry.eps)) {
+            if (!/^\d+$/.test(ep) || !isRecord(value) || !Number.isFinite(value.t) || !Number.isFinite(value.d) || value.t < 0 || value.d <= 0) delete entry.eps[ep];
+          }
+        }
       }
     }
     return this._progress;
@@ -176,7 +187,13 @@ const Store = {
     if (!c) {
       try {
         const raw = sessionStorage.getItem('kvc:' + key);
-        if (raw) { c = JSON.parse(raw); this._cache.set(key, c); }
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (isRecord(saved) && Number.isFinite(saved.t) && saved.data != null) {
+            c = saved;
+            this._cache.set(key, c);
+          }
+        }
       } catch {}
     }
     if (c && now - c.t < ttl) return c.data;
