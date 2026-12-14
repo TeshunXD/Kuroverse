@@ -16,7 +16,7 @@ jobs:
       - run: node --experimental-vm-modules --test tests/*.test.mjs
       - run: node --input-type=module --check < worker.js
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
