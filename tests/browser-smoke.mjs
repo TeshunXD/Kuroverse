@@ -64,7 +64,7 @@ try {
     await page.locator('#playerOverlay.open .kp-status.is-error').waitFor();
     assert.match(await page.locator('[data-ref="statusTitle"]').innerText(),/No servers/);
     await page.locator('#playerOverlay [data-act="close"]').click();
-    await page.locator('#playerOverlay:not(.open)').waitFor();
+    await page.locator('#playerOverlay:not(.open)').waitFor({state:'attached'});
     assert.deepEqual(errors,[], 'browser runtime errors');
     console.log('Browser smoke passed:',viewport.width+'x'+viewport.height);
     await context.close();

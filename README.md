@@ -4,7 +4,7 @@ Anime browsing and streaming site. Catalog data comes from the public AniList AP
 
 ## How it's served
 
-A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. Every other `/api/*` path returns 404.
+A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. The independent `/api/v1/*` catalog and playback routes are documented below. Other unknown API paths return 404.
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
@@ -40,3 +40,12 @@ Each route controller now lives in its own `page-*.js` file; `page-common.js` ow
 `GET /api/health` checks whether the Worker responds and its static asset binding is configured. It does not test external providers or video playback.
 
 Browser smoke tests run in Chromium at desktop and mobile viewport sizes, with synthetic metadata and mocked empty playback responses. They exercise navigation, search, watchlist persistence, episode selection, and player error recovery without contacting a streaming service.
+
+## Independent playback API (preview)
+
+- `GET /api/v1/catalog`: independently curated, rights-cleared titles.
+- `GET /api/v1/episodes/namakura-gatana-1917`: episode metadata.
+- `GET /api/v1/playback/namakura-gatana-1917/1`: normalized direct video sources, format and rights provenance.
+- `/open-anime.html`: native video preview using these endpoints; not yet integrated into the main player.
+
+The initial title is the 1917 public-domain Japanese short Namakura Gatana, from Wikimedia Commons. The Worker serves only metadata, not video bytes; media loads from its original host. Only add media for which distribution rights have been verified. This preview does not replace the existing catalog or automatically provide current commercial series.
