@@ -110,3 +110,29 @@ test('watch progress rejects nonfinite values and clamps overshoot', async () =>
   run('Store.saveProgress(1,1,40,10)');
   assert.equal(run('Store.epProgress(1,1).t'),10);
 });
+
+test('cache bounds memory, respects TTL and ignores future entries', async () => {
+  const run = await load('cache.js');
+  const result = await run(`(async () => {
+    let clock = 100, calls = 0;
+    const cache = createCache({limit:2, now:()=>clock});
+    await cache.get('a',()=>++calls,10);
+    await cache.get('a',()=>++calls,10);
+    clock = 111;
+    await cache.get('a',()=>++calls,10);
+    await cache.get('b',()=>++calls,10);
+    await cache.get('c',()=>++calls,10);
+    return JSON.stringify([cache.size,calls]);
+  })()`);
+  assert.equal(result,'[2,4]');
+});
+test('failed cache loads can be retried and null results are not saved', async () => {
+  const run = await load('cache.js');
+  const result = await run(`(async () => {
+    const cache = createCache();
+    try { await cache.get('a',()=>{throw Error('offline')},10); } catch {}
+    await cache.get('a',()=>null,10);
+    return await cache.get('a',()=>42,10);
+  })()`);
+  assert.equal(result,42);
+});

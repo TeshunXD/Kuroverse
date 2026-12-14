@@ -71,8 +71,10 @@ async function renderDetail({ id }, query, tok) {
   });
   moveInk(app);
 
-  let eps = null, epsPromise = null;
-  const loadEps = () => epsPromise || (epsPromise = Store.cached(`eps-${id}`, () => Kuroto.episodes(id), 30 * 60 * 1000).then(r => { eps = r; return r; }));
+  let eps = null, epsPromise = null, panelVersion = 0;
+  const loadEps = () => epsPromise || (epsPromise = Store.cached(`eps-${id}`, () => Kuroto.episodes(id), 30 * 60 * 1000)
+    .then(r => { eps = r; return r; })
+    .finally(() => { epsPromise = null; }));
 
   function drawActions() {
     const e = Store.progress[id];
@@ -90,10 +92,13 @@ async function renderDetail({ id }, query, tok) {
   }
 
   function drawPanel() {
+    const version = ++panelVersion;
     const panel = app.querySelector('#dPanel');
     panel.classList.remove('enter'); void panel.offsetWidth; panel.classList.add('enter');
     if (tab === 'overview') drawOverview(panel);
-    else if (tab === 'episodes') drawEpisodes(panel);
+    else if (tab === 'episodes') drawEpisodes(panel, version).catch(err => {
+      if (panel.isConnected && version === panelVersion) panel.innerHTML = errorHTML(err);
+    });
     else if (tab === 'trailer') {
       const src = trailer.site === 'youtube' ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(trailer.id)}?rel=0` : `https://www.dailymotion.com/embed/video/${encodeURIComponent(trailer.id)}`;
       panel.innerHTML = `<div class="trailer"><iframe src="${src}" title="${esc(title)} trailer" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe></div>`;
@@ -147,12 +152,12 @@ async function renderDetail({ id }, query, tok) {
       <p class="muted small">Based on the sources found for episode 1.</p>` : `<p class="muted">No sources found for episode 1 right now.</p>`}`;
   }
 
-  async function drawEpisodes(panel) {
+  async function drawEpisodes(panel, version) {
     panel.innerHTML = `<div class="ep-tools"><span id="epCount" class="muted"></span><div class="ep-ranges" id="epRanges"></div>
       <label class="input-ic sm">${icon('search')}<input id="epFind" type="search" placeholder="Episode number or title" aria-label="Find episode"></label></div>
       <div class="eps" id="eps">${Array(8).fill('<div class="ep skel" style="height:86px"></div>').join('')}</div>`;
     await loadEps();
-    if (!panel.isConnected || tab !== 'episodes') return;
+    if (!panel.isConnected || tab !== 'episodes' || version !== panelVersion) return;
     const list = episodeRows();
     if (!list.length) { panel.querySelector('#eps').innerHTML = emptyHTML('video_library', 'No episodes yet', m.nextAiringEpisode ? `Episode ${m.nextAiringEpisode.episode} airs in ${formatTime(m.nextAiringEpisode.timeUntilAiring)}.` : 'Nothing has been released.'); return; }
     let range = 0;
@@ -177,8 +182,9 @@ async function renderDetail({ id }, query, tok) {
 
   function episodeRows() {
     const k = new Map(Kuroto.normalizeEpisodes(eps).map(e => [e.number, e]));
-    const kMax = Math.max(0, ...k.keys());
-    const total = m.episodes || Math.max(kMax, released);
+    const kMax = [...k.keys()].reduce((max, n) => Math.max(max, n), 0);
+    const count = m.episodes || Math.max(kMax, released);
+    const total = Number.isSafeInteger(count) && count > 0 ? Math.min(count, 10000) : 0;
     const now = Date.now();
     return Array.from({ length: total }, (_, i) => {
       const n = i + 1, e = k.get(n) || {};
