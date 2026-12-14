@@ -220,3 +220,5 @@ function updateWlBadge() {
     b.hidden = n === 0;
   });
 }
+
+export { Store, updateWlBadge };

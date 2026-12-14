@@ -1,3 +1,10 @@
+import { AL } from './api.js';
+import { Kuroto } from './provider.js';
+import { GENRES, cap, esc, getCurrentSeason, getTitle, getCover, getScore, getStudio, stripHtml, formatTime } from './anime-utils.js';
+import { Store } from './store.js';
+import { router } from './router.js';
+import { icon, img, fmtCount, formatLabel, statusLabel, releasedEpisodes, cardHTML, gridHTML, skeletonCard, skeletonGrid, rowHTML, skeletonRow, continueItems, continueCardHTML, emptyHTML, errorHTML, wlButtonHTML, toast, timeAgo } from './components.js';
+import { Player } from './player.js';
 // Page renderers. Each gets (params, query, tok); tok goes stale when the user navigates away.
 const app = document.getElementById('app');
 const Page = { onWatchChange: null, cleanup: [] };
@@ -781,3 +788,5 @@ function moveInk(scope) {
 function renderNotFound() {
   beginPage(`<div class="wrap" style="padding-top:140px">${emptyHTML('explore_off', 'Page not found', 'That address doesn\'t match any page here.', '<a class="btn btn-accent" href="#/">Go home</a>')}</div>`);
 }
+
+export { Page, beginPage, renderHome, renderDiscover, renderBrowse, renderGenres, renderSchedule, renderLibrary, renderDetail, renderNotFound, moveInk };

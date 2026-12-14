@@ -1,3 +1,6 @@
+import { cap, esc, getTitle, getCover, getScore } from './anime-utils.js';
+import { Store } from './store.js';
+import { router } from './router.js';
 // Shared UI pieces
 
 const icon = (name, cls = '') => `<span class="material-symbols-rounded${cls ? ' ' + cls : ''}" aria-hidden="true">${name}</span>`;
@@ -173,3 +176,5 @@ function timeAgo(ms) {
   if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
   return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
+
+export { icon, img, fmtCount, formatLabel, statusLabel, releasedEpisodes, watchState, cardHTML, gridHTML, skeletonCard, skeletonGrid, rowHTML, skeletonRow, continueItems, continueCardHTML, emptyHTML, errorHTML, openDetail, toggleWl, setWlButton, wlButtonHTML, toast, timeAgo };

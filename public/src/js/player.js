@@ -1,3 +1,9 @@
+import { AL } from './api.js';
+import { Kuroto } from './provider.js';
+import { getTitle, getCover } from './anime-utils.js';
+import { Store } from './store.js';
+import { icon, img, toast } from './components.js';
+import { Subs } from './subs.js';
 // Kuroverse player: one control surface over Kuroto's direct HLS streams and third-party embeds.
 // On open every server is health-checked in parallel; the best healthy one plays, and any failure
 // (startup, mid-episode error, stall) moves to the next server automatically.
@@ -1795,6 +1801,7 @@ const Player = (() => {
   return { launch, close, escape, isOpen: () => S.open };
 })();
 
-window.Player = Player;
-window.launchPlayer = (id, ep) => Player.launch(id, ep ?? Store.lastEpisode(Number(id)) ?? 1);
-window.closePlayer = () => Player.close();
+const launchPlayer = (id, ep) => Player.launch(id, ep ?? Store.lastEpisode(Number(id)) ?? 1);
+const closePlayer = () => Player.close();
+
+export { Player, launchPlayer, closePlayer };
