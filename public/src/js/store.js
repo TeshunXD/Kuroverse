@@ -1,4 +1,5 @@
 // Local storage-backed watchlist & cache
+const isRecord = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const Store = {
   _wl: null,
 
@@ -6,6 +7,7 @@ const Store = {
     if (!this._wl) {
       try { this._wl = JSON.parse(localStorage.getItem('kv_watchlist') || '[]'); }
       catch { this._wl = []; }
+      this._wl = Array.isArray(this._wl) ? [...new Set(this._wl.filter(id => Number.isSafeInteger(id) && id > 0))] : [];
     }
     return this._wl;
   },
@@ -41,6 +43,7 @@ const Store = {
     if (!this._prefs) {
       let saved = {};
       try { saved = JSON.parse(localStorage.getItem('kv_player') || '{}') || {}; } catch {}
+      if (!isRecord(saved)) saved = {};
       this._prefs = { ...this.prefDefaults, ...saved };
       this._prefs.subsOn = { ...this.prefDefaults.subsOn, ...(saved.subsOn || {}) };
       this._prefs.preferred = { ...this.prefDefaults.preferred, ...(saved.preferred || {}) };
@@ -60,6 +63,11 @@ const Store = {
     if (!this._progress) {
       try { this._progress = JSON.parse(localStorage.getItem('kv_progress') || '{}') || {}; }
       catch { this._progress = {}; }
+      if (!isRecord(this._progress)) this._progress = {};
+      for (const [id, entry] of Object.entries(this._progress)) {
+        if (!/^\d+$/.test(id) || !isRecord(entry)) delete this._progress[id];
+        else if (!isRecord(entry.eps)) entry.eps = {};
+      }
     }
     return this._progress;
   },
@@ -118,7 +126,10 @@ const Store = {
 
   // Search history (most recent first)
   get searches() {
-    try { return JSON.parse(localStorage.getItem('kv_searches') || '[]') || []; } catch { return []; }
+    try {
+      const saved = JSON.parse(localStorage.getItem('kv_searches') || '[]');
+      return Array.isArray(saved) ? saved.filter(q => typeof q === 'string') : [];
+    } catch { return []; }
   },
 
   addSearch(q) {
@@ -144,6 +155,7 @@ const Store = {
     if (!this._settings) {
       let saved = {};
       try { saved = JSON.parse(localStorage.getItem('kv_settings') || '{}') || {}; } catch {}
+      if (!isRecord(saved)) saved = {};
       this._settings = { ...this.settingDefaults, ...saved };
     }
     return this._settings;
