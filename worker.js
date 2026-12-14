@@ -1,4 +1,5 @@
 import { handlePlayback } from './server/playback.mjs';
+import { handleAnivexa } from './server/anivexa.mjs';
 const KUROTO = 'https://kuroto.vercel.app';
 
 const JSON_HEADERS = {
@@ -45,7 +46,10 @@ export default {
         return json({ status: 'ok', service: 'kuroverse', assets: !!env?.ASSETS }, 200, { 'Cache-Control': 'no-store' });
       }
       if (url.pathname.startsWith('/api/v1/')) return handlePlayback(url.pathname);
-      if (url.pathname.startsWith('/api/watch/')) return handleWatch(url);
+      if (url.pathname.startsWith('/api/watch/')) {
+        if (env?.PLAYBACK_BACKEND === 'anivexa') return handleAnivexa(url.pathname, env);
+        return handleWatch(url);
+      }
       return json({ error: 'not found' }, 404);
     }
 

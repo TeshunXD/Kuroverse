@@ -138,6 +138,13 @@ async function renderDetail({ id }, query, tok) {
     const data = await Store.cached(`w-${id}-1`, () => Kuroto.watch(id, 1), 5 * 60 * 1000);
     if (!box.isConnected) return;
     if (!data || typeof data !== 'object') { box.innerHTML = `<h2 class="h-sm">Audio and subtitles</h2><p class="muted">Couldn't check sources right now.</p>`; return; }
+    if (data.version === 1 && Array.isArray(data.sources)) {
+      const audio = new Set(data.sources.map(s=>s.audio));
+      const labels = [...new Set(data.sources.flatMap(s=>(s.subtitles || []).map(t=>t.label)).filter(Boolean))];
+      box.innerHTML = '<h2 class="h-sm">Audio and subtitles</h2><p class="muted">' +
+        (audio.size ? esc([...audio].map(a=>a==='dub'?'Dub':'Sub').join(' · ')) + (labels.length ? ' · ' + labels.map(esc).join(', ') : '') : 'No compatible sources found.') + '</p>';
+      return;
+    }
     const cats = Object.entries(data).filter(([, v]) => v && typeof v === 'object' && Object.keys(v).length);
     const sub = cats.filter(([k]) => !/dub/i.test(k));
     const dub = cats.filter(([k]) => /dub/i.test(k));

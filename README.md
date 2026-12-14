@@ -49,3 +49,17 @@ Browser smoke tests run in Chromium at desktop and mobile viewport sizes, with s
 - `/open-anime.html`: native video preview using these endpoints; not yet integrated into the main player.
 
 The initial title is the 1917 public-domain Japanese short Namakura Gatana, from Wikimedia Commons. The Worker serves only metadata, not video bytes; media loads from its original host. Only add media for which distribution rights have been verified. This preview does not replace the existing catalog or automatically provide current commercial series.
+
+## Optional Anivexa-compatible backend
+
+The Worker can use a separately hosted, authorized Anivexa-compatible service for the existing numeric AniList episode and playback endpoints. This is an original API adapter, not a copy of the upstream server or its extractors.
+
+Set these Worker environment variables only after verifying authorization for the actual providers and media:
+- `PLAYBACK_BACKEND=anivexa` selects this backend; leave unset to retain the existing behavior.
+- `ANIVEXA_BASE_URL`: HTTPS origin of the approved running Node service (no path).
+- `ANIVEXA_PROVIDERS`: comma-separated approved provider route names.
+- `ANIVEXA_MEDIA_HOSTS`: comma-separated exact approved HTTPS media/subtitle hostnames.
+
+When selected, invalid configuration fails closed rather than falling back to the old service. The adapter uses documented episode IDs, returns normalized HLS/MP4/WebM sources, and rejects unapproved hosts, credential-dependent or explicitly protected streams, and unsupported formats. It does not spoof headers, decrypt sources, relay media, or bypass upstream restrictions. Browser-compatible streams must be supplied by the authorized service. Live integration has not been verified. The existing open anime preview remains independent.
+
+Do not commit service credentials to this public repository.

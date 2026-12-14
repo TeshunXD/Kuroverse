@@ -249,6 +249,13 @@ const Player = (() => {
   function buildServers(data) {
     const out = [];
     if (!data || typeof data !== 'object' || Array.isArray(data)) return out;
+    if (data.version === 1 && Array.isArray(data.sources)) {
+      return data.sources.flatMap((source, i) => {
+        if (!source || !['hls','mp4','webm'].includes(source.format) || !['sub','dub'].includes(source.audio) || typeof source.url !== 'string' || !/^https:\/\//i.test(source.url)) return [];
+        const name = String(source.label || source.provider || 'Direct');
+        return [{id:'s'+i, kind:'native', lang:source.audio, cat:source.audio, name, label:name, tag:source.format.toUpperCase(), format:source.format, stream:source.url, payload:{subs:source.subtitles || []}, health:'unknown', reason:''}];
+      });
+    }
     let n = 0;
     for (const [cat, group] of Object.entries(data)) {
       if (!group || typeof group !== 'object') continue;
@@ -317,7 +324,7 @@ const Player = (() => {
   }
 
   function runHealthChecks(tok) {
-    for (const s of S.servers.filter(x => x.kind === 'native')) {
+    for (const s of S.servers.filter(x => x.kind === 'native' && x.health === 'pending')) {
       checkNative(s.stream).then(r => {
         if (tok !== S.token || s.health !== 'pending') return;
         if (r.ok && s.lang === 'dub' && r.audio.length && !r.audio.some(isEnglish)) {
@@ -416,7 +423,15 @@ const Player = (() => {
 
     S.timers.startup = setTimeout(() => { if (ptok === S.playToken) fail(s, 'timeout'); }, 25000);
     const v = el.video;
-    if (window.Hls && Hls.isSupported()) {
+    if (s.format === 'mp4' || s.format === 'webm') {
+      if (!v.canPlayType('video/' + s.format)) { fail(s, 'unsupported'); return; }
+      v.addEventListener('loadedmetadata', () => {
+        if (ptok !== S.playToken) return;
+        if (S.startAt > 0 && Number.isFinite(v.duration)) v.currentTime = Math.min(S.startAt, Math.max(0,v.duration-0.25));
+        tryPlay(ptok);
+      }, {once:true});
+      v.src = s.stream;
+    } else if (window.Hls && Hls.isSupported()) {
       const policy = (ttfb, total, retries) => ({
         default: {
           maxTimeToFirstByteMs: ttfb, maxLoadTimeMs: total,
