@@ -23,7 +23,7 @@ const AL = {
       if (!res.ok) throw new Error(`AniList ${res.status}`);
       const json = await res.json();
       if (json?.errors?.length) throw new Error(json.errors[0].message || 'AniList query failed');
-      if (!json?.data || typeof json.data !== 'object') throw new Error('AniList returned no catalog data');
+      if (!json?.data || typeof json.data !== 'object' || Array.isArray(json.data)) throw new Error('AniList returned no catalog data');
       return json.data;
     } catch (err) {
       if (ctrl.signal.aborted) throw new Error('AniList network request timed out');
@@ -386,7 +386,7 @@ function getCurrentSeason() {
 }
 
 function getTitle(media) {
-  return media.title.english || media.title.romaji || media.title.native || 'Unknown';
+  return media?.title?.english || media?.title?.romaji || media?.title?.native || 'Unknown';
 }
 
 function getCover(media) {
