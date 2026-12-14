@@ -75,3 +75,13 @@ test('page modules expose all route controllers without evaluating the DOM', asy
     assert.ok(Object.keys(m.namespace).includes(name));
   }
 });
+
+test('player view and clock formatting work independently of browser playback', async () => {
+  const g = graph();
+  const view = await g.load('player-view.js');
+  assert.ok(view("playerMarkup().includes('data-ref=\"epList\"')"));
+  const util = await g.load('player-utils.js');
+  assert.equal(util('fmt(3661)'), '1:01:01');
+  assert.equal(util('fmt(65)'), '1:05');
+  assert.equal(util('fmt(NaN)'), '0:00');
+});
