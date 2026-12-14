@@ -1,3 +1,10 @@
+import { AL } from './api.js';
+import { esc, getTitle, getScore } from './anime-utils.js';
+import { Store, updateWlBadge } from './store.js';
+import { router } from './router.js';
+import { icon, img, formatLabel, statusLabel, toast, errorHTML, toggleWl, openDetail } from './components.js';
+import { Player, launchPlayer, closePlayer } from './player.js';
+import { Page, beginPage, renderHome, renderDiscover, renderBrowse, renderGenres, renderSchedule, renderLibrary, renderDetail, renderNotFound, moveInk } from './pages.js';
 // App shell: navigation, search, profile drawer, background, player history.
 
 const ACCENTS = {
@@ -365,7 +372,11 @@ document.addEventListener('keydown', e => {
   else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
 });
 
+/* Compatibility bridge for existing inline HTML actions. */
+Object.assign(window, { router, openSearch, openProfile, goRandom, toggleWl, openDetail, Player, launchPlayer, closePlayer });
+
 /* ---------- routes ---------- */
+router.onError = err => beginPage(`<div class="wrap">${errorHTML(err)}</div>`);
 router.on('/', renderHome);
 router.on('/discover', (p, q, t) => renderDiscover({ tab: 'trending' }, q, t));
 router.on('/discover/:tab', renderDiscover);

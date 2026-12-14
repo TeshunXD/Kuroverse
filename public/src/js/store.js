@@ -1,4 +1,6 @@
+import { createCache } from './cache.js';
 // Local storage-backed watchlist & cache
+const responseCache = createCache({ storage: () => sessionStorage });
 const isRecord = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const Store = {
   _wl: null,
@@ -84,13 +86,14 @@ const Store = {
   },
 
   saveProgress(animeId, ep, t, d) {
-    if (!(d > 0) || !(t >= 0)) return;
+    if (!Number.isSafeInteger(animeId) || animeId <= 0 || !Number.isSafeInteger(ep) || ep <= 0 ||
+        !Number.isFinite(d) || !Number.isFinite(t) || d <= 0 || t < 0) return;
     const all = this.progress;
     const entry = all[animeId] || { eps: {} };
     entry.ep = ep;
     entry.at = Date.now();
     delete entry.hidden;
-    entry.eps[ep] = { t: Math.round(t), d: Math.round(d) };
+    entry.eps[ep] = { t: Math.round(Math.min(t, d)), d: Math.max(1, Math.round(d)) };
     all[animeId] = entry;
     const ids = Object.keys(all);
     if (ids.length > 60) {
@@ -177,40 +180,10 @@ const Store = {
     try { localStorage.setItem('kv_settings', JSON.stringify(this._settings)); } catch {}
   },
 
-  // Response cache: memory first, then sessionStorage so reloads stay fast.
-  _cache: new Map(),
-  _cacheTTL: 10 * 60 * 1000,
-
-  async cached(key, fn, ttl = this._cacheTTL) {
-    const now = Date.now();
-    let c = this._cache.get(key);
-    if (!c) {
-      try {
-        const raw = sessionStorage.getItem('kvc:' + key);
-        if (raw) {
-          const saved = JSON.parse(raw);
-          if (isRecord(saved) && Number.isFinite(saved.t) && saved.data != null) {
-            c = saved;
-            this._cache.set(key, c);
-          }
-        }
-      } catch {}
-    }
-    if (c && now - c.t < ttl) return c.data;
-    if (this._pending.has(key)) return this._pending.get(key);
-    const p = (async () => {
-      const data = await fn();
-      if (data != null) {
-        const entry = { data, t: Date.now() };
-        this._cache.set(key, entry);
-        try { sessionStorage.setItem('kvc:' + key, JSON.stringify(entry)); } catch {}
-      }
-      return data;
-    })();
-    this._pending.set(key, p);
-    try { return await p; } finally { this._pending.delete(key); }
-  },
-  _pending: new Map()
+  // Keep the existing public API while isolating caching from user data.
+  cached(key, loader, ttl = 10 * 60 * 1000) {
+    return responseCache.get(key, loader, ttl);
+  }
 };
 
 function updateWlBadge() {
@@ -220,3 +193,5 @@ function updateWlBadge() {
     b.hidden = n === 0;
   });
 }
+
+export { Store, updateWlBadge };

@@ -2,7 +2,7 @@ name: Reliability tests
 on:
   pull_request:
   push:
-    branches: [main, fix/kuroverse-reliability]
+    branches: [main, fix/kuroverse-reliability, refactor/kuroverse-modular]
 permissions:
   contents: read
 jobs:
@@ -13,5 +13,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tests/*.test.mjs
+      - run: node --experimental-vm-modules --test tests/*.test.mjs
       - run: node --input-type=module --check < worker.js
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser-smoke.mjs

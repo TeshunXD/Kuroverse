@@ -4,6 +4,7 @@ const router = {
   token: 0,
   path: '/',
   query: {},
+  onError: null,
 
   on(pattern, handler) {
     this.routes.push({ parts: pattern.split('/'), handler, pattern });
@@ -50,13 +51,16 @@ const router = {
         try { await r.handler(params, query, tok); }
         catch (err) {
           console.error(err);
-          if (this.live(tok)) beginPage(`<div class="wrap">${errorHTML(err)}</div>`);
+          if (this.live(tok)) this.onError?.(err);
         }
         return;
       }
     }
     const fallback = this.routes.find(r => r.pattern === '*');
-    if (fallback) await fallback.handler({}, query, tok);
+    if (fallback) {
+      try { await fallback.handler({}, query, tok); }
+      catch (err) { console.error(err); if (this.live(tok)) this.onError?.(err); }
+    }
   },
 
   init() {
@@ -76,3 +80,5 @@ function match(pp, rp) {
   }
   return params;
 }
+
+export { router, match };

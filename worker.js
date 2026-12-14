@@ -1,3 +1,5 @@
+import { handlePlayback } from './server/playback.mjs';
+import { handleAnivexa } from './server/anivexa.mjs';
 const KUROTO = 'https://kuroto.vercel.app';
 
 const JSON_HEADERS = {
@@ -40,10 +42,18 @@ export default {
         });
       }
       if (request.method !== 'GET') return json({ error: 'method not allowed' }, 405);
-      if (url.pathname.startsWith('/api/watch/')) return handleWatch(url);
+      if (url.pathname === '/api/health') {
+        return json({ status: 'ok', service: 'kuroverse', assets: !!env?.ASSETS }, 200, { 'Cache-Control': 'no-store' });
+      }
+      if (url.pathname.startsWith('/api/v1/')) return handlePlayback(url.pathname);
+      if (url.pathname.startsWith('/api/watch/')) {
+        if (env?.PLAYBACK_BACKEND === 'anivexa') return handleAnivexa(url.pathname, env);
+        return handleWatch(url);
+      }
       return json({ error: 'not found' }, 404);
     }
 
+    if (!env?.ASSETS) return json({ error: 'asset binding unavailable' }, 503, { 'Cache-Control': 'no-store' });
     return env.ASSETS.fetch(request);
   },
 };
