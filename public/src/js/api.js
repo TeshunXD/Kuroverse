@@ -4,21 +4,33 @@ const ANILIST_URL = 'https://graphql.anilist.co';
 
 const AL = {
   async query(query, variables = {}, attempt = 0) {
-    const res = await fetch(ANILIST_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ query, variables })
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const res = await fetch(ANILIST_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ query, variables }),
+        signal: ctrl.signal
+      });
     // Rate limited: wait as long as AniList asks (up to 15s), then try again, twice at most.
-    if (res.status === 429 && attempt < 2) {
-      const wait = Math.min(15, Math.max(1, Number(res.headers.get('Retry-After')) || 3 * (attempt + 1)));
-      await new Promise(r => setTimeout(r, wait * 1000));
-      return this.query(query, variables, attempt + 1);
+      if (res.status === 429 && attempt < 2) {
+        clearTimeout(timer);
+        const wait = Math.min(15, Math.max(1, Number(res.headers.get('Retry-After')) || 3 * (attempt + 1)));
+        await new Promise(r => setTimeout(r, wait * 1000));
+        return this.query(query, variables, attempt + 1);
+      }
+      if (!res.ok) throw new Error(`AniList ${res.status}`);
+      const json = await res.json();
+      if (json?.errors?.length) throw new Error(json.errors[0].message || 'AniList query failed');
+      if (!json?.data || typeof json.data !== 'object') throw new Error('AniList returned no catalog data');
+      return json.data;
+    } catch (err) {
+      if (ctrl.signal.aborted) throw new Error('AniList network request timed out');
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!res.ok) throw new Error(`AniList ${res.status}`);
-    const json = await res.json();
-    if (json.errors) throw new Error(json.errors[0].message);
-    return json.data;
   },
 
   mediaFields: `
@@ -95,14 +107,14 @@ const AL = {
         recent: Page(perPage: 50) { airingSchedules(airingAt_greater: $weekAgo, airingAt_lesser: $now, sort: TIME_DESC) { episode airingAt media { ${f} } } }
       }`, { season, year, nextSeason, nextYear, now, weekAgo: now - 7 * 86400 });
     const seen = new Set();
-    const recent = data.recent.airingSchedules.filter(a => {
+    const recent = (data.recent?.airingSchedules || []).filter(a => {
       if (!a.media || a.media.isAdult || seen.has(a.media.id)) return false;
       seen.add(a.media.id);
       return true;
     }).slice(0, 20);
     return {
-      trending: data.trending.media, season: data.season.media, next: data.next.media,
-      popular: data.popular.media, top: data.top.media, recent,
+      trending: data.trending?.media || [], season: data.season?.media || [], next: data.next?.media || [],
+      popular: data.popular?.media || [], top: data.top?.media || [], recent,
       labels: { season: `${cap(season)} ${year}`, next: `${cap(nextSeason)} ${nextYear}`, year }
     };
   },
