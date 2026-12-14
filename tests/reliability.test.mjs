@@ -72,7 +72,7 @@ test('page modules expose all route controllers without evaluating the DOM', asy
   await m.link(g.link);
   // Export names are available after linking; evaluation requires a DOM.
   for (const name of ['renderHome','renderDiscover','renderBrowse','renderGenres','renderSchedule','renderLibrary','renderDetail','renderNotFound']) {
-    assert.ok(Object.keys(m.namespace).includes(name));
+    assert.ok(Reflect.ownKeys(m.namespace).includes(name));
   }
 });
 
