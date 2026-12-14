@@ -1,4 +1,5 @@
 // Local storage-backed watchlist & cache
+const isRecord = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const Store = {
   _wl: null,
 
@@ -6,6 +7,7 @@ const Store = {
     if (!this._wl) {
       try { this._wl = JSON.parse(localStorage.getItem('kv_watchlist') || '[]'); }
       catch { this._wl = []; }
+      this._wl = Array.isArray(this._wl) ? [...new Set(this._wl.filter(id => Number.isSafeInteger(id) && id > 0))] : [];
     }
     return this._wl;
   },
@@ -41,9 +43,15 @@ const Store = {
     if (!this._prefs) {
       let saved = {};
       try { saved = JSON.parse(localStorage.getItem('kv_player') || '{}') || {}; } catch {}
+      if (!isRecord(saved)) saved = {};
       this._prefs = { ...this.prefDefaults, ...saved };
       this._prefs.subsOn = { ...this.prefDefaults.subsOn, ...(saved.subsOn || {}) };
-      this._prefs.preferred = { ...this.prefDefaults.preferred, ...(saved.preferred || {}) };
+      this._prefs.preferred = { ...this.prefDefaults.preferred, ...(isRecord(saved.preferred) ? saved.preferred : {}) };
+      for (const lang of ['sub', 'dub']) {
+        if (typeof this._prefs.preferred[lang] !== 'string') this._prefs.preferred[lang] = '';
+      }
+      this._prefs.volume = Number.isFinite(saved.volume) ? Math.min(1, Math.max(0, saved.volume)) : this.prefDefaults.volume;
+      this._prefs.rate = Number.isFinite(saved.rate) && saved.rate > 0 ? Math.min(4, saved.rate) : this.prefDefaults.rate;
     }
     return this._prefs;
   },
@@ -60,6 +68,17 @@ const Store = {
     if (!this._progress) {
       try { this._progress = JSON.parse(localStorage.getItem('kv_progress') || '{}') || {}; }
       catch { this._progress = {}; }
+      if (!isRecord(this._progress)) this._progress = {};
+      for (const [id, entry] of Object.entries(this._progress)) {
+        if (!/^\d+$/.test(id) || !isRecord(entry)) delete this._progress[id];
+        else {
+          if (!isRecord(entry.eps)) entry.eps = {};
+          if (!Number.isSafeInteger(entry.ep) || entry.ep <= 0) delete this._progress[id];
+          else for (const [ep, value] of Object.entries(entry.eps)) {
+            if (!/^\d+$/.test(ep) || !isRecord(value) || !Number.isFinite(value.t) || !Number.isFinite(value.d) || value.t < 0 || value.d <= 0) delete entry.eps[ep];
+          }
+        }
+      }
     }
     return this._progress;
   },
@@ -118,7 +137,10 @@ const Store = {
 
   // Search history (most recent first)
   get searches() {
-    try { return JSON.parse(localStorage.getItem('kv_searches') || '[]') || []; } catch { return []; }
+    try {
+      const saved = JSON.parse(localStorage.getItem('kv_searches') || '[]');
+      return Array.isArray(saved) ? saved.filter(q => typeof q === 'string') : [];
+    } catch { return []; }
   },
 
   addSearch(q) {
@@ -144,6 +166,7 @@ const Store = {
     if (!this._settings) {
       let saved = {};
       try { saved = JSON.parse(localStorage.getItem('kv_settings') || '{}') || {}; } catch {}
+      if (!isRecord(saved)) saved = {};
       this._settings = { ...this.settingDefaults, ...saved };
     }
     return this._settings;
@@ -164,7 +187,13 @@ const Store = {
     if (!c) {
       try {
         const raw = sessionStorage.getItem('kvc:' + key);
-        if (raw) { c = JSON.parse(raw); this._cache.set(key, c); }
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (isRecord(saved) && Number.isFinite(saved.t) && saved.data != null) {
+            c = saved;
+            this._cache.set(key, c);
+          }
+        }
       } catch {}
     }
     if (c && now - c.t < ttl) return c.data;

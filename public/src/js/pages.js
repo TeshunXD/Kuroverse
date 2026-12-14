@@ -98,8 +98,10 @@ async function renderHome(params, query, tok) {
   rows.push(`<section class="row"><header class="row-head"><div><h2>Genres</h2></div><a class="row-more" href="#/genres">View all</a></header>
     <div class="genre-strip">${GENRES.map(g => `<a class="chip" href="#/browse?genres=${encodeURIComponent(g)}">${esc(g)}</a>`).join('')}</div></section>`);
 
-  beginPage(`${heroHTML(home.trending.slice(0, 8))}<div class="wrap rows">${rows.join('')}</div>`, 'is-home');
-  initHero(home.trending.slice(0, 8), tok);
+  const featured = (home.trending.length ? home.trending : home.popular.length ? home.popular : home.season).filter(Boolean).slice(0, 8);
+  const hero = featured.length ? heroHTML(featured) : `<div class="wrap">${emptyHTML('cloud_off', 'No featured anime available', 'The catalog returned no featured titles. You can still browse or retry.', '<a class="btn btn-line" href="#/browse">Browse anime</a> <button class="btn btn-line" onclick="router.resolve()">Retry</button>')}</div>`;
+  beginPage(`${hero}<div class="wrap rows">${rows.join('')}</div>`, 'is-home');
+  if (featured.length) initHero(featured, tok);
   initRows(app);
 
   const drawContinue = () => {
@@ -567,6 +569,10 @@ async function renderLibrary({ tab }, query, tok) {
 
 async function renderDetail({ id }, query, tok) {
   id = Number(id);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    beginPage(`<div class="wrap">${emptyHTML('search_off', 'Invalid anime link', 'Choose a title from the catalog.', '<a class="btn btn-line" href="#/browse">Browse anime</a>')}</div>`);
+    return;
+  }
   beginPage(`<div class="detail is-loading"><div class="d-backdrop"></div><div class="wrap d-head">
     <div class="d-poster skel"></div><div class="skel" style="height:40px;width:min(560px,80%);margin:22px auto 12px"></div>
     <div class="skel" style="height:14px;width:min(360px,60%);margin:0 auto"></div></div></div>`, 'is-detail');
@@ -586,7 +592,7 @@ async function renderDetail({ id }, query, tok) {
   const score = getScore(m);
   const released = releasedEpisodes(m);
   const recs = (m.recommendations?.nodes || []).map(n => n.mediaRecommendation).filter(x => x && !x.isAdult);
-  const related = (m.relations?.edges || []).filter(e => e.node.type === 'ANIME');
+  const related = (m.relations?.edges || []).filter(e => e?.node?.type === 'ANIME');
   const trailer = m.trailer && (m.trailer.site === 'youtube' || m.trailer.site === 'dailymotion') ? m.trailer : null;
   const TABS = [['overview', 'Overview'], ['episodes', 'Episodes'], ...(trailer ? [['trailer', 'Trailer']] : []), ...(recs.length ? [['more', 'More like this']] : [])];
   let tab = TABS.some(([k]) => k === query.tab) ? query.tab : 'overview';
@@ -714,6 +720,7 @@ async function renderDetail({ id }, query, tok) {
     const lastEp = Store.lastEpisode(id);
     if (lastEp) range = Math.floor((lastEp - 1) / 100);
     const ranges = Math.ceil(list.length / 100);
+    range = Math.max(0, Math.min(range, ranges - 1));
     panel.querySelector('#epCount').textContent = `${list.length} episodes`;
     const rbox = panel.querySelector('#epRanges');
     rbox.innerHTML = ranges > 1 ? Array.from({ length: ranges }, (_, i) => `<button class="chip${i === range ? ' is-on' : ''}" data-r="${i}">${i * 100 + 1}–${Math.min(list.length, (i + 1) * 100)}</button>`).join('') : '';

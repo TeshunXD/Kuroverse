@@ -222,8 +222,13 @@ const Player = (() => {
     build();
     animeId = Number(animeId);
     ep = Number(ep) || 1;
+    if (!Number.isSafeInteger(animeId) || animeId <= 0 || !Number.isFinite(ep) || ep <= 0) {
+      toast('Invalid anime or episode');
+      return;
+    }
     saveProgressNow();
     const tok = ++S.token;
+    try {
     const newAnime = S.animeId !== animeId;
     teardownPlayback();
     hideNextCard();
@@ -306,6 +311,14 @@ const Player = (() => {
     // Resume unless barely started or already into the credits.
     const startAt = saved && saved.t > 10 && saved.t < saved.d - Math.min(90, saved.d * 0.1) ? saved.t : 0;
     play(pick, { startAt, resumed: startAt > 0 });
+    } catch (err) {
+      console.error('Player initialization failed', err);
+      if (tok !== S.token) return;
+      if (S.open) {
+        teardownPlayback();
+        setStatus('error', 'Player could not start', 'An unexpected error occurred. Retry or close the player.', [{ act: 'retry', label: 'Retry', primary: true }]);
+      } else toast('Player could not start');
+    }
   }
 
   function close() {
@@ -1679,6 +1692,8 @@ const Player = (() => {
     if (!S.open || S.mode !== 'embed') return;
     const f = el.frame.querySelector('iframe');
     if (!f || e.source !== f.contentWindow) return;
+    try { if (e.origin !== new URL(f.src).origin) return; }
+    catch { return; }
     let d = e.data;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
     if (!d || typeof d !== 'object') return;
