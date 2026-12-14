@@ -65,3 +65,13 @@ test('catalog returns empty arrays for missing home sections', async () => {
   assert.equal(home.trending.length, 0);
   assert.equal(home.recent.length, 0);
 });
+
+test('page modules expose all route controllers without evaluating the DOM', async () => {
+  const g = graph();
+  const m = g.get('pages.js');
+  await m.link(g.link);
+  // Export names are available after linking; evaluation requires a DOM.
+  for (const name of ['renderHome','renderDiscover','renderBrowse','renderGenres','renderSchedule','renderLibrary','renderDetail','renderNotFound']) {
+    assert.ok(Object.keys(m.namespace).includes(name));
+  }
+});

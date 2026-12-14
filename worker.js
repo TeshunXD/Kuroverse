@@ -40,10 +40,14 @@ export default {
         });
       }
       if (request.method !== 'GET') return json({ error: 'method not allowed' }, 405);
+      if (url.pathname === '/api/health') {
+        return json({ status: 'ok', service: 'kuroverse', assets: !!env?.ASSETS }, 200, { 'Cache-Control': 'no-store' });
+      }
       if (url.pathname.startsWith('/api/watch/')) return handleWatch(url);
       return json({ error: 'not found' }, 404);
     }
 
+    if (!env?.ASSETS) return json({ error: 'asset binding unavailable' }, 503, { 'Cache-Control': 'no-store' });
     return env.ASSETS.fetch(request);
   },
 };

@@ -34,3 +34,7 @@ npx wrangler dev
 The browser starts at `public/src/js/app.js` using native ES modules. No frontend framework, Python runtime, bundler, or build step is required. Modules import dependencies directly. The existing external provider adapter lives in `provider.js`, the AniList catalog in `api.js`, formatting in `anime-utils.js`, and the player, pages, router, storage and UI each retain their own module. Only legacy inline HTML actions are exposed on `window`.
 
 Run regression tests using Node 22: `node --experimental-vm-modules --test tests/*.test.mjs`.
+
+Each route controller now lives in its own `page-*.js` file; `page-common.js` owns shared page lifecycle, grids and navigation UI. `pages.js` re-exports these controllers for the app entry point.
+
+`GET /api/health` checks whether the Worker responds and its static asset binding is configured. It does not test external providers or video playback.
