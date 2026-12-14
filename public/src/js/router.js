@@ -48,7 +48,10 @@ const router = {
       if (params) {
         if (!samePage) window.scrollTo(0, 0);
         try { await r.handler(params, query, tok); }
-        catch (err) { console.error(err); }
+        catch (err) {
+          console.error(err);
+          if (this.live(tok)) beginPage(`<div class="wrap">${errorHTML(err)}</div>`);
+        }
         return;
       }
     }
@@ -65,7 +68,10 @@ function match(pp, rp) {
   if (pp.length !== rp.length) return null;
   const params = {};
   for (let i = 0; i < pp.length; i++) {
-    if (pp[i].startsWith(':')) params[pp[i].slice(1)] = decodeURIComponent(rp[i]);
+    if (pp[i].startsWith(':')) {
+      try { params[pp[i].slice(1)] = decodeURIComponent(rp[i]); }
+      catch { return null; }
+    }
     else if (pp[i] !== rp[i]) return null;
   }
   return params;
