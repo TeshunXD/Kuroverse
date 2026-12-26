@@ -59,6 +59,47 @@ function infiniteGrid(box, loader, tok, opts = {}) {
   more();
 }
 
+// A list of the user's own titles that grows as you scroll and loads what each part needs, so thousands of
+// titles neither hold up the page nor use up AniList's request limit. `html` gets a title's media.
+// Returns how many are shown.
+function growingList(box, ids, html, tok, { cls = 'grid', start = 0, size = 100, skeleton = skeletonCard } = {}) {
+  box.innerHTML = `<div class="${cls}"></div><div class="grid-foot"></div>`;
+  const list = box.firstElementChild, foot = box.lastElementChild;
+  let shown = 0, busy = false;
+  const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { rootMargin: '900px 0px' });
+  Page.cleanup.push(() => io.disconnect());
+
+  function add(part, media) {
+    const byId = new Map(media.map(m => [m.id, m]));
+    if (!shown) list.innerHTML = '';
+    list.insertAdjacentHTML('beforeend', part.map(id => (byId.has(id) ? html(byId.get(id)) : '')).join(''));
+    shown += part.length;
+    foot.innerHTML = '';
+    io.disconnect();
+    if (shown < ids.length) io.observe(foot);
+  }
+
+  async function more() {
+    if (busy || shown >= ids.length) return;
+    busy = true;
+    const part = ids.slice(shown, shown + (shown ? size : Math.max(start, size)));
+    // Nothing to wait for: draw at once, so a redraw doesn't flicker.
+    if (Track.loaded(part)) { add(part, part.map(Track.known).filter(Boolean)); busy = false; return; }
+    (shown ? foot : list).innerHTML = Array(Math.min(shown ? 6 : 12, part.length)).fill(skeleton()).join('');
+    try {
+      const media = await Track.media(part);
+      if (router.live(tok) && list.isConnected) add(part, media);
+    } catch (err) {
+      if (!router.live(tok) || !list.isConnected) return;
+      if (!shown) list.innerHTML = '';
+      foot.innerHTML = `<button class="btn btn-line">${icon('refresh')}<span>AniList isn't responding. Load more</span></button>`;
+      foot.firstElementChild.addEventListener('click', more);
+    } finally { busy = false; }
+  }
+  more();
+  return () => shown;
+}
+
 /* ---------------- HOME ---------------- */
 
 async function renderHome(params, query, tok) {
@@ -530,6 +571,8 @@ function nextUpHTML(list) {
 
 /* ---------------- LIBRARY ---------------- */
 
+const importButton = `<button class="btn btn-line" onclick="openImport()">${icon('playlist_add')}<span>Import a list</span></button>`;
+
 async function renderLibrary({ tab }, query, tok) {
   const TABS = [['continue', 'Continue watching'], ['watchlist', 'My shows'], ['history', 'History']];
   if (!TABS.some(([k]) => k === tab)) tab = 'continue';
@@ -540,9 +583,8 @@ async function renderLibrary({ tab }, query, tok) {
 
   try {
     if (tab === 'continue') {
-      const ids = Object.keys(Store.progress).map(Number);
-      if (!ids.length) { box.innerHTML = emptyHTML('play_circle', 'Nothing in progress', 'Episodes you start show up here so you can pick up where you left off.', `<a class="btn btn-accent" href="#/discover/trending">Find something to watch</a>`); return; }
-      const list = await Track.media(ids);
+      if (!Object.keys(Store.progress).length) { box.innerHTML = emptyHTML('play_circle', 'Nothing in progress', 'Episodes you start show up here so you can pick up where you left off.', `<a class="btn btn-accent" href="#/discover/trending">Find something to watch</a>${importButton}`); return; }
+      const list = await Track.media(continueEntries().map(([id]) => Number(id)));
       if (!router.live(tok)) return;
       const byId = Object.fromEntries(list.map(m => [m.id, m]));
       const draw = () => {
@@ -554,68 +596,84 @@ async function renderLibrary({ tab }, query, tok) {
       Page.onWatchChange = draw;
     } else if (tab === 'watchlist') {
       const mine = () => Object.entries(Store.statuses).filter(([id]) => Store.status(id)).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).map(([id]) => Number(id));
-      const none = () => { box.innerHTML = emptyHTML('bookmark_add', 'No shows yet', 'Add shows from their page, or start watching one, and they\'ll be here.', `<a class="btn btn-accent" href="#/browse">Browse anime</a>`); };
-      const ids = mine();
-      if (!ids.length) { none(); return; }
-      const list = await Track.media(ids);
-      if (!router.live(tok)) return;
-      const byId = Object.fromEntries(list.map(m => [m.id, m]));
+      const none = () => { box.innerHTML = emptyHTML('bookmark_add', 'No shows yet', 'Add shows from their page, or start watching one, and they\'ll be here. You can also bring your list from AniList or MyAnimeList.', `<a class="btn btn-accent" href="#/browse">Browse anime</a>${importButton}`); };
+      if (!mine().length) { none(); return; }
       const sort = query.sort || 'added';
       const only = STATUSES_ORDER.includes(query.status) ? query.status : '';
       const link = (st, so) => { const q = new URLSearchParams({ ...(st && { status: st }), ...(so !== 'added' && { sort: so }) }).toString(); return `/library/watchlist${q ? '?' + q : ''}`; };
       const unseen = m => Store.unseen(m.id, releasedEpisodes(m)).count;
+      const wanted = () => mine().filter(id => !only || Store.status(id) === only);
+      const byMedia = {
+        title: (a, b) => getTitle(a).localeCompare(getTitle(b)), score: (a, b) => (b.averageScore || 0) - (a.averageScore || 0),
+        airing: (a, b) => (a.nextAiringEpisode?.airingAt || Infinity) - (b.nextAiringEpisode?.airingAt || Infinity)
+      }[sort];
+
+      // These orders need to know every title first. The others load as you scroll.
+      let partial = false;
+      if (byMedia || sort === 'new') {
+        const ids = byMedia ? wanted() : wanted().filter(id => ['watching', 'planned'].includes(Store.status(id)));
+        for (let i = 0; i < ids.length && !partial; i += 200) {
+          if (i) box.querySelector('.lib-load').textContent = `Loading ${i.toLocaleString()} of ${ids.length.toLocaleString()} titles to sort them…`;
+          else if (ids.length > 200) box.insertAdjacentHTML('afterbegin', '<p class="muted lib-load" role="status">Loading titles to sort them…</p>');
+          try { await Track.media(ids.slice(i, i + 200)); } catch (err) { if (!i) throw err; partial = true; }
+          if (!router.live(tok)) return;
+        }
+      } else await Track.media(wanted().slice(0, 100)); // loading can also turn a status Completed, before they're counted
+      if (!router.live(tok)) return;
+
+      let shown = null;
       const draw = () => {
-        const all = mine().map(id => byId[id]).filter(Boolean);
+        const all = mine();
         if (!all.length) { none(); return; }
         const counts = {};
-        all.forEach(m => { const s = Store.status(m.id); counts[s] = (counts[s] || 0) + 1; });
+        all.forEach(id => { const s = Store.status(id); counts[s] = (counts[s] || 0) + 1; });
         const fresh = new Map(Track.news().map(n => [n.m.id, n.count]));
-        const sorted = only ? all.filter(m => Store.status(m.id) === only) : all;
-        if (sort === 'title') sorted.sort((a, b) => getTitle(a).localeCompare(getTitle(b)));
-        if (sort === 'score') sorted.sort((a, b) => (b.averageScore || 0) - (a.averageScore || 0));
-        if (sort === 'airing') sorted.sort((a, b) => (a.nextAiringEpisode?.airingAt || Infinity) - (b.nextAiringEpisode?.airingAt || Infinity));
-        if (sort === 'new') { const order = [...fresh.keys()], at = m => (fresh.has(m.id) ? order.indexOf(m.id) : Infinity); sorted.sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b))); }
+        let ids = wanted();
+        if (sort === 'new') ids = [...[...fresh.keys()].filter(id => !only || Store.status(id) === only), ...ids.filter(id => !fresh.has(id))];
+        if (byMedia) {
+          const known = ids.map(id => Track.known(id)).filter(Boolean).sort(byMedia), have = new Set(known.map(m => m.id));
+          ids = [...known.map(m => m.id), ...ids.filter(id => !have.has(id))];
+        }
         const note = m => {
           const s = Store.status(m.id), n = s === 'completed' || fresh.has(m.id) ? 0 : unseen(m);
-          return [only ? '' : STATUS_INFO[s][0], n ? `${n} unseen` : ''].filter(Boolean).join(', ');
+          return [only || !s ? '' : STATUS_INFO[s][0], n ? `${n} unseen` : ''].filter(Boolean).join(', ');
         };
         box.innerHTML = `<nav class="lib-filter" aria-label="Filter by status">
             ${[['', 'All', all.length], ...STATUSES_ORDER.map(s => [s, STATUS_INFO[s][0], counts[s] || 0])].map(([s, l, n]) => `<a class="chip${s === only ? ' is-on' : ''}" href="#${link(s, sort)}" ${s === only ? 'aria-current="true"' : ''}>${l}<b>${n}</b></a>`).join('')}</nav>
-          <div class="lib-bar"><span>${sorted.length} ${sorted.length === 1 ? 'title' : 'titles'}</span>
+          <div class="lib-bar"><span>${ids.length} ${ids.length === 1 ? 'title' : 'titles'}</span>
           <label class="field inline"><span>Sort</span><select id="wlSort">${[['added', 'Latest change'], ['new', 'New episodes'], ['title', 'Title A–Z'], ['score', 'Highest score'], ['airing', 'Airing next']].map(([v, l]) => `<option value="${v}"${v === sort ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
-          ${sorted.length ? `<div class="grid">${sorted.map(m => cardHTML(m, { newCount: fresh.get(m.id), note: note(m) })).join('')}</div>`
-            : emptyHTML(STATUS_INFO[only][1], `Nothing marked ${STATUS_INFO[only][0]}`, 'Set a status from any show\'s page.')}`;
+          ${partial ? '<p class="backup-warn lib-load">AniList stopped responding, so only some titles are sorted. Reload in a minute to sort the rest.</p>' : ''}
+          <div id="libList">${ids.length ? '' : emptyHTML(STATUS_INFO[only][1], `Nothing marked ${STATUS_INFO[only][0]}`, 'Set a status from any show\'s page.')}</div>`;
         box.querySelector('#wlSort').addEventListener('change', e => router.go(link(only, e.target.value)));
+        // A redraw shows as much as before, so the scroll position holds.
+        if (ids.length) shown = growingList(box.querySelector('#libList'), ids, m => cardHTML(m, { newCount: fresh.get(m.id), note: note(m) }), tok, { start: shown?.() });
       };
       draw();
       Page.onWatchChange = draw;
     } else {
       const entries = Object.entries(Store.progress).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
       if (!entries.length) { box.innerHTML = emptyHTML('history', 'No watch history', Sync.isOn() ? 'Episodes you watch on any of your synced devices are recorded here.' : 'Episodes you watch are recorded here, on this device only.'); return; }
-      box.innerHTML = `<div class="lib-bar"><span>${entries.length} ${entries.length === 1 ? 'title' : 'titles'}</span><button class="btn btn-ghost sm" id="clearHist">${icon('delete')}<span>Clear history</span></button></div><div class="hist" id="hist">${entries.map(() => '<div class="hist-row skel" style="height:76px"></div>').join('')}</div>`;
+      box.innerHTML = `<div class="lib-bar"><span>${entries.length} ${entries.length === 1 ? 'title' : 'titles'}</span><button class="btn btn-ghost sm" id="clearHist">${icon('delete')}<span>Clear history</span></button></div><div id="hist"></div>`;
       box.querySelector('#clearHist').addEventListener('click', () => {
         if (!confirm(clearHistoryText())) return;
         Store.clearProgress();
         toast('Watch history cleared');
         router.resolve();
       });
-      const list = await Track.media(entries.map(([id]) => Number(id)));
-      if (!router.live(tok)) return;
-      const byId = Object.fromEntries(list.map(m => [m.id, m]));
       const hist = box.querySelector('#hist');
-      hist.innerHTML = entries.map(([id, e]) => {
-        const m = byId[id];
-        if (!m) return '';
+      growingList(hist, entries.map(([id]) => Number(id)), m => {
+        const id = m.id, e = Store.progress[id];
+        if (!e) return '';
         const done = Store.seenCount(id);
         return `<div class="hist-row">
           <a class="hist-cover" href="#/anime/${m.id}">${img(m.coverImage?.large, '')}</a>
           <div class="hist-info"><a href="#/anime/${m.id}" class="hist-title">${esc(getTitle(m))}</a>
-            <span>Episode ${e.ep}, watched ${timeAgo(e.at)}</span>
+            <span>Episode ${e.ep}${e.at ? `, watched ${timeAgo(e.at)}` : ''}</span>
             <span class="muted">${m.episodes ? `${done} of ${m.episodes} episodes finished` : `${done} ${done === 1 ? 'episode' : 'episodes'} finished`}</span></div>
           <button class="btn btn-line sm" data-play="${m.id}" data-ep="${e.ep}">${icon('play_arrow')}<span>Resume</span></button>
           <button class="icon-btn" data-forget="${m.id}" aria-label="Remove ${esc(getTitle(m))} from history">${icon('delete')}</button>
         </div>`;
-      }).join('');
+      }, tok, { cls: 'hist', skeleton: () => '<div class="hist-row skel" style="height:76px"></div>' });
       hist.addEventListener('click', e => {
         const b = e.target.closest('[data-forget]');
         if (!b) return;

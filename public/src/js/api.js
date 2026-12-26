@@ -3,19 +3,34 @@ const ANILIST_URL = 'https://graphql.anilist.co';
 
 
 const AL = {
-  async query(query, variables = {}, attempt = 0) {
+  // For long jobs, `onWait` is told how many seconds a rate limit will hold things up, and the wait is as
+  // long as it takes. `signal` cancels.
+  async query(query, variables = {}, { attempt = 0, signal, onWait } = {}) {
     const res = await fetch(ANILIST_URL, {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify({ query, variables })
     });
     // Rate limited: wait as long as AniList asks (up to 15s), then try again, twice at most.
-    if (res.status === 429 && attempt < 2) {
-      const wait = Math.min(15, Math.max(1, Number(res.headers.get('Retry-After')) || 3 * (attempt + 1)));
-      await new Promise(r => setTimeout(r, wait * 1000));
-      return this.query(query, variables, attempt + 1);
+    if (res.status === 429 && attempt < (onWait ? 8 : 2)) {
+      const asked = Number(res.headers.get('Retry-After'));
+      let wait = Math.min(15, Math.max(1, asked || 3 * (attempt + 1)));
+      if (onWait) {
+        // Browsers may hide Retry-After, but the reset time is readable. The usual lockout is a minute.
+        const reset = Number(res.headers.get('X-RateLimit-Reset')) - Date.now() / 1000;
+        wait = Math.min(90, Math.max(1, Math.ceil(asked || (reset > 0 ? reset : 60))));
+      }
+      onWait?.(wait);
+      await pause(wait * 1000, signal);
+      onWait?.(0);
+      return this.query(query, variables, { attempt: attempt + 1, signal, onWait });
     }
-    if (!res.ok) throw new Error(`AniList ${res.status}`);
+    if (!res.ok) {
+      const err = Object.assign(new Error(`AniList ${res.status}`), { status: res.status });
+      try { err.detail = String((await res.json()).errors[0].message); } catch {}
+      throw err;
+    }
     const json = await res.json();
     if (json.errors) throw new Error(json.errors[0].message);
     return json.data;
@@ -131,6 +146,25 @@ const AL = {
       out.push(...media);
     }
     return out;
+  },
+
+  // For import.js. Someone's public anime list, one part at a time. Scores, notes and the rest aren't asked for.
+  async userList(name, chunk, opts) {
+    const data = await this.query(`
+      query ($name: String, $chunk: Int) {
+        MediaListCollection(userName: $name, type: ANIME, chunk: $chunk, perChunk: 500, forceSingleCompletedList: true) {
+          hasNextChunk
+          lists { entries { mediaId status progress updatedAt completedAt { year month day } media { id episodes status title { romaji english native } } } }
+        }
+      }`, { name, chunk }, opts);
+    return data.MediaListCollection;
+  },
+
+  // For import.js. AniList entries for up to 250 MyAnimeList ids, in one request.
+  async byMal(ids, opts) {
+    const pages = [];
+    for (let i = 0; i < ids.length; i += 50) pages.push(`p${i}: Page(perPage: 50) { media(idMal_in: [${ids.slice(i, i + 50).map(Number)}], type: ANIME) { id idMal episodes status title { romaji english native } } }`);
+    return Object.values(await this.query(`query { ${pages.join('\n')} }`, {}, opts)).flatMap(p => p?.media || []);
   },
 
   // Media for the user's own lists plus recommendations from one title.
@@ -381,6 +415,15 @@ const Kuroto = {
 };
 
 // Helpers
+// Wait, or stop at once with an AbortError when the signal says so.
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const stop = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
 const GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Ecchi', 'Fantasy', 'Horror', 'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life', 'Sports', 'Supernatural', 'Thriller'];
 
 function cap(s) {

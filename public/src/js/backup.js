@@ -5,7 +5,7 @@ const Backup = (() => {
   const APP = 'kuroverse', FORMAT = 1;
   const MAX_BYTES = 8 * 1024 * 1024;
   const JOURNAL = 'kv_import_undo';
-  const MAX = { shows: 5000, eps: 5000, ep: 20000 };
+  const MAX = { shows: 10000, eps: 5000, ep: 20000 };
   // section name in the file -> localStorage key
   const KEYS = { watchlist: 'kv_watchlist', status: 'kv_status', progress: 'kv_progress', player: 'kv_player', settings: 'kv_settings', searches: 'kv_searches' };
 
@@ -60,6 +60,7 @@ const Backup = (() => {
         if (!ep) { skipped++; continue; }
         value[id] = { ep, at: when(r.at), eps };
         if (upto) value[id].upto = upto;
+        if (upto && when(r.ua)) value[id].ua = when(r.ua);
         if (r.hidden === true) value[id].hidden = true;
         n++;
       }
@@ -175,6 +176,7 @@ const Backup = (() => {
     for (const [n, p] of Object.entries(eps)) if (+n <= upto && !p.u && !seen(p)) eps[n] = { ...p, w: 1 };
     const out = { ep: newer.ep, at: newer.at, eps };
     if (upto) out.upto = upto;
+    if (upto && (a.ua || b.ua)) out.ua = Math.max(a.ua || 0, b.ua || 0);
     if (newer.hidden) out.hidden = true;
     Store._tidy(out);
     return out;
@@ -207,11 +209,11 @@ const Backup = (() => {
   function commit(values) {
     const before = snapshot();
     const noRoom = Object.assign(new Error('There isn\'t enough storage space in this browser. Nothing was changed.'), { kind: 'room' });
-    try { localStorage.setItem(JOURNAL, JSON.stringify(before)); }
+    try { Store.put(JOURNAL, JSON.stringify(before)); }
     catch { localStorage.removeItem(JOURNAL); throw noRoom; }
     try {
       Object.keys(values).forEach(k => localStorage.removeItem(k));
-      Object.entries(values).forEach(([k, v]) => { if (v !== null) localStorage.setItem(k, v); });
+      Object.entries(values).forEach(([k, v]) => { if (v !== null) Store.put(k, v); });
     } catch {
       restore(before);
       localStorage.removeItem(JOURNAL);
@@ -253,6 +255,15 @@ const Backup = (() => {
     document.dispatchEvent(new CustomEvent('saved'));
   }
 
+  // For import.js: write changed shows and history, given which titles changed.
+  function saveShared(data, ids) {
+    const next = pick(data);
+    commit(Object.fromEntries(SHARED.map(k => [KEYS[k], JSON.stringify(next[k])])));
+    ids.forEach(id => Store._touch(id));
+    showsChanged();
+    document.dispatchEvent(new CustomEvent('saved'));
+  }
+
   function recover() {
     try {
       const raw = localStorage.getItem(JOURNAL);
@@ -264,6 +275,6 @@ const Backup = (() => {
     } catch {}
   }
 
-  return { download, build, read, parse, apply, recover, shared, combine, replaceShared };
+  return { download, build, read, parse, apply, recover, shared, combine, replaceShared, saveShared };
 })();
 Backup.recover();

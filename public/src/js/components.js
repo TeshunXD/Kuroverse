@@ -90,10 +90,12 @@ function skeletonRow(title) {
   return rowHTML({ title, items: Array(9).fill(skeletonCard()).join('') });
 }
 
-// Titles that can appear in Continue watching, newest first. On hold and Dropped are left out.
+// Titles that can appear in Continue watching, newest first. On hold and Dropped are left out, and so are
+// completed shows unless an episode is being watched again.
 function continueEntries() {
   return Object.entries(Store.progress)
-    .filter(([id, e]) => e && e.ep && !e.hidden && !['hold', 'dropped'].includes(Store.status(id)))
+    .filter(([id, e]) => e && e.ep && !e.hidden && !['hold', 'dropped'].includes(Store.status(id))
+      && !(Store.status(id) === 'completed' && Store.epFraction(id, e.ep) >= FINISHED_AT))
     .sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
 }
 
@@ -296,5 +298,6 @@ function timeAgo(ms) {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
-  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const d = new Date(ms);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
 }

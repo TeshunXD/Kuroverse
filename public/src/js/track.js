@@ -4,6 +4,8 @@ const Track = (() => {
   const KEY = 'kv_trackcache';           // a cache, never part of a backup
   const OFFLINE_KEY = 'kv_offline';      // short summary the offline page reads
   const FRESH = 15 * 60 * 1000;
+  const FRESH_ENDED = 24 * 3600 * 1000;  // finished shows hardly change
+  const KEEP_MAX = 1200000;              // characters of localStorage the cache may use, of about 5 million
   const RETRY = 60 * 1000;
   const RECENT = 30 * 86400;             // seconds
   let info = null, queue = Promise.resolve(), failed = 0;
@@ -17,14 +19,27 @@ const Track = (() => {
   }
 
   function save() {
-    // Keep only titles the user still has; the cache is not worth storage space otherwise.
-    const all = cache(), keep = {};
-    for (const id of Object.keys(all)) if (Store.status(id) || Store.progress[id]) keep[id] = all[id];
-    info = keep;
-    try { localStorage.setItem(KEY, JSON.stringify(keep)); } catch { try { localStorage.removeItem(KEY); } catch {} }
+    // Keep only titles the user still has; the cache is not worth storage space otherwise. With a long list
+    // not all of it is stored, so the shows that need checking for new episodes go first.
+    const all = cache(), first = [], rest = [];
+    info = {};
+    for (const id of Object.keys(all)) {
+      const s = Store.status(id);
+      if (!s && !Store.progress[id]) continue;
+      info[id] = all[id];
+      (['watching', 'planned', 'hold'].includes(s) ? first : rest).push(id);
+    }
+    let size = 0;
+    const parts = [];
+    for (const id of [...first, ...rest]) {
+      const p = `"${id}":${JSON.stringify(all[id])}`;
+      if ((size += p.length + 1) > KEEP_MAX) break;
+      parts.push(p);
+    }
+    try { localStorage.setItem(KEY, `{${parts.join()}}`); } catch { try { localStorage.removeItem(KEY); } catch {} }
   }
 
-  const isFresh = id => { const c = cache()[id]; return !!c && Date.now() - c.t < FRESH; };
+  const isFresh = id => { const c = cache()[id]; return !!c && Date.now() - c.t < (c.m?.status === 'FINISHED' ? FRESH_ENDED : FRESH); };
 
   // Best media we have for a title right now, without a request.
   function known(id) {
@@ -39,15 +54,17 @@ const Track = (() => {
       const need = ids.filter(id => !isFresh(id));
       if (need.length) {
         try {
-          const got = new Map((await AL.tracked(need)).map(m => [m.id, m]));
-          const t = Date.now();
-          need.forEach(id => { cache()[id] = { t, m: got.get(id) || null }; });
-          got.forEach((m, id) => { if (Store.status(id)) Store.resolveStatus(id, m); });
-          save();
+          // 200 is one request. What has arrived is kept if a later one fails.
+          for (let i = 0; i < need.length; i += 200) {
+            const part = need.slice(i, i + 200), got = new Map((await AL.tracked(part)).map(m => [m.id, m]));
+            const t = Date.now();
+            part.forEach(id => { cache()[id] = { t, m: got.get(id) || null }; });
+            got.forEach((m, id) => { if (Store.status(id)) Store.resolveStatus(id, m); });
+          }
         } catch (err) {
           if (!need.every(id => cache()[id])) throw err;
           failed = Date.now();
-        }
+        } finally { save(); }
       }
       return ids.map(id => cache()[id]?.m).filter(Boolean);
     };
@@ -131,8 +148,10 @@ const Track = (() => {
     return syncing;
   }
 
+  const loaded = ids => ids.every(isFresh);
+
   // Nothing to load, or a load failed moments ago.
   const fresh = () => !!syncing || Date.now() - failed < RETRY || followed().every(isFresh);
 
-  return { media, known, news, upcoming, sync, fresh, updateBadge, timer: 0 };
+  return { media, loaded, known, news, upcoming, sync, fresh, updateBadge, timer: 0 };
 })();

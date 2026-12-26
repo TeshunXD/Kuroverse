@@ -12,8 +12,10 @@ const Sync = (() => {
   const STATE = 'kv_sync';        // { code, okAt, skew, err, tries } while on, { gone } after the server copy went away
   const RECORD = 'kv_syncdoc';    // { tag, ver, n, sent, stopped, doc }: n counts local changes, sent is the last one uploaded
   const API = '/api/sync';
-  const FORMAT = 1;
-  const MAX = { shows: 5000, eps: 5000, ep: 20000, stamp: 4e12, bytes: 24 * 1024 * 1024, upload: 1000000 }; // upload: SYNC_MAX in worker.js
+  // Format 2 is the same, but holds things that versions from before list imports would undo: they keep only
+  // 500 titles of history, and turn an automatic On hold or Dropped into Watching. They leave format 2 alone.
+  const FORMAT = 2;
+  const MAX = { shows: 10000, eps: 5000, ep: 20000, stamp: 4e12, bytes: 24 * 1024 * 1024, upload: 1000000 }; // upload: SYNC_MAX in worker.js
   const KEEP_REMOVED = 400 * 86400000;      // how long "removed" is remembered
   const SOON = 3000;                        // upload this long after a change
   const WATCHING = 5 * 60 * 1000;           // or this long while an episode plays, which saves every 5 seconds
@@ -21,7 +23,13 @@ const Sync = (() => {
 
   const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const int = (v, max) => Number.isInteger(v) && v >= 0 && v <= max;
-  const emptyDoc = () => ({ f: FORMAT, shows: {}, hist: {} });
+  const emptyDoc = () => ({ f: 1, shows: {}, hist: {} });
+  function setFormat(doc) {
+    let n = 0;
+    for (const id in doc.hist) { const E = doc.hist[id]; if (E.c || E.u.length || Object.keys(E.e).length) n++; }
+    doc.f = n > 500 || Object.values(doc.shows).some(s => !s[2] && (s[4] === 'hold' || s[4] === 'dropped')) ? 2 : 1;
+    return doc;
+  }
 
   /* ---------- the record ----------
      shows: { [id]: [inList, at, chosenStatus, at, autoStatus, at] }
@@ -97,7 +105,7 @@ const Sync = (() => {
       const E = mergeHist(a.hist[id] || noHist(), b.hist[id] || noHist());
       if (E.c || E.u.length || Object.keys(E.e).length || E.x > old) out.hist[id] = E;
     }
-    return out;
+    return setFormat(out);
   }
 
   // The part of store.js's data one record entry stands for, or null for a removed one.
@@ -157,7 +165,16 @@ const Sync = (() => {
     for (const id of only || new Set([...Object.keys(doc.shows), ...Object.keys(data.status), ...inList])) {
       const w = inList.has(id) ? 1 : 0, L = data.status[id] || (w ? { s: 'planned', m: 0 } : null);
       const s = doc.shows[id], R = toShow(s) || { w: 0, s: null, m: 0 };
-      if (R.w === w && R.s === (L?.s || null) && R.m === (L?.m || 0)) continue;
+      if (R.w === w && R.s === (L?.s || null) && R.m === (L?.m || 0)) {
+        // While sync was off it may have been changed and set back, or imported again. That is newer than
+        // what another device did in between.
+        const at = since === undefined || !L ? 0 : Math.min((L.at || 0) + skew(), t);
+        if (at > Math.max(since, s[1], s[3], s[5])) {
+          doc.shows[id] = s.map((v, i) => ((w && i === 1) || i === (L.m ? 3 : 5) ? at : v));
+          changed = true;
+        }
+        continue;
+      }
       const next = s ? [...s] : [0, 0, null, 0, null, 0];
       const T = stamp(L?.at, Math.max(next[1], next[3], next[5]));
       if (!L) next.splice(0, 6, 0, T, null, T, null, T);
@@ -173,29 +190,34 @@ const Sync = (() => {
       changed = true;
     }
 
-    const count = Object.keys(data.progress).length;
-    const oldest = count >= MAX_TITLES ? Math.min(...Object.values(data.progress).map(e => e.at || 0)) : -1;
+    const pruned = Store.pruned(data.progress);
+    // An import keeps the date from the list. That is when the title was last watched, so where Continue
+    // picks up there doesn't beat something watched later on another device.
+    const placed = (at, known, T) => (since === undefined ? Math.max(known + 1, Math.min((at || 0) + skew(), t)) : T);
     for (const id of only || new Set([...Object.keys(doc.hist), ...Object.keys(data.progress)])) {
       const L = data.progress[id];
-      if (recordTitle(doc, id, L, stamp, oldest)) changed = true;
+      if (recordTitle(doc, id, L, { stamp, placed, pruned, later: since !== undefined })) changed = true;
     }
+    if (changed) setFormat(doc);
     return changed;
   }
 
-  function recordTitle(doc, id, L, stamp, oldest) {
+  function recordTitle(doc, id, L, { stamp, placed, pruned, later }) {
     const E = doc.hist[id] || noHist(), R = toEntry(E), known = newest(E);
     if (!L) {
       if (!R) return false;
       // store.js drops the oldest titles past its limit. That isn't the user removing them, so anything
       // newer elsewhere still counts.
-      E.x = R.at <= oldest ? known : stamp(0, known);
+      E.x = pruned(R) ? known : stamp(0, known);
       trim(E);
       return true;
     }
     const T = stamp(!R || L.at > R.at ? L.at : 0, known);
     let changed = false;
     const lu = L.upto || 0, ru = R?.upto || 0;
-    if (lu > ru) { E.u = runs([...E.u, [lu, T]]); changed = true; }
+    // An import made while sync was off counts from then, not from the list's dates, even where it only
+    // brought back what the record already had.
+    if (lu > ru || (later && lu && L.ua > runAt(E, lu))) { E.u = runs([...E.u, [lu, L.ua ? stamp(Math.max(L.ua, L.at), known) : T]]); changed = true; }
     const eps = new Set([...Object.keys(L.eps), ...Object.keys(R?.eps || {})].map(Number));
     for (let n = lu + 1; n <= ru; n++) eps.add(n);
     for (const n of eps) {
@@ -213,7 +235,7 @@ const Sync = (() => {
       changed = true;
     }
     const moved = !R || (L.ep !== R.ep && L.ep !== E.c?.[0]) || L.at > R.at;
-    if (moved || (!L.hidden && R.hidden)) { E.c = [L.ep, L.at, T]; changed = true; }
+    if (moved || (!L.hidden && R.hidden)) { E.c = [L.ep, L.at, !R || L.at > R.at ? placed(L.at, known, T) : T]; changed = true; }
     if (L.hidden && !(E.h && E.h >= (E.c?.[2] || 0))) { E.h = Math.max(T, E.c?.[2] || 0); changed = true; }
     if (changed) doc.hist[id] = E;
     return changed;
@@ -224,7 +246,7 @@ const Sync = (() => {
   function check(raw) {
     if (!isObj(raw) || !Number.isInteger(raw.f)) throw problem('damaged');
     if (raw.f > FORMAT) throw problem('newer');
-    if (raw.f !== FORMAT || !isObj(raw.shows) || !isObj(raw.hist)) throw problem('damaged');
+    if (raw.f < 1 || !isObj(raw.shows) || !isObj(raw.hist)) throw problem('damaged');
     const at = v => int(v, MAX.stamp), out = emptyDoc(), idOk = id => /^[1-9]\d{0,8}$/.test(id);
     const status = v => v === null || STATUSES_ORDER.includes(v);
     for (const [id, s] of Object.entries(raw.shows).slice(0, MAX.shows * 2)) {
@@ -346,7 +368,7 @@ const Sync = (() => {
 
   function saveRecord(rec) {
     const raw = JSON.stringify(rec);
-    try { localStorage.setItem(RECORD, raw); }
+    try { Store.put(RECORD, raw); }
     catch { recordCache = { raw: null, rec: null }; throw problem('room'); }
     recordCache = { raw, rec };
     seen = { raw, tag: rec.tag, doc: rec.doc };

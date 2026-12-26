@@ -3,7 +3,8 @@
 // Watch statuses, in the order menus and filters show them.
 const STATUSES_ORDER = ['watching', 'planned', 'completed', 'hold', 'dropped'];
 const FINISHED_AT = 0.9;    // fraction of an episode that counts as watched
-const MAX_TITLES = 500;     // titles with saved progress; the oldest go first
+const MAX_TITLES = 5000;    // titles in My shows an import may reach, and titles with saved progress; the oldest go first
+const MAX_DETAILED = 500;   // of those, titles with positions saved per episode, which take far more room
 
 const Store = {
   // What localStorage held when shows and history were last read or written here.
@@ -13,8 +14,18 @@ const Store = {
 
   _write(key, value) {
     const raw = JSON.stringify(value);
-    try { localStorage.setItem(key, raw); this._raw[key] = raw; } catch {}
+    try { this.put(key, raw); this._raw[key] = raw; } catch {}
     document.dispatchEvent(new CustomEvent('saved'));
+  },
+
+  // Write to localStorage. When it is full, first give up cached data that can be loaded again.
+  put(key, raw) {
+    try { localStorage.setItem(key, raw); }
+    catch (err) {
+      if (localStorage.getItem('kv_trackcache') === null) throw err;
+      localStorage.removeItem('kv_trackcache');
+      localStorage.setItem(key, raw);
+    }
   },
 
   // Titles changed in this tab since sync.js last looked. Null means any of them may have.
@@ -118,21 +129,29 @@ const Store = {
     showsChanged();
   },
 
+  // The automatic status that fits this history, or null to leave status `s` as it is.
+  // On hold and Dropped are automatic when they came from an imported list. Only watching something
+  // changes those, not merely loading the show.
+  fitStatus(s, e, total, watched) {
+    if (!e?.ep || (!watched && (s === 'hold' || s === 'dropped'))) return null;
+    if (total && this._top(e) >= total && !this._unseen(e, total).count) return 'completed';
+    return total || s !== 'completed' ? 'watching' : null;
+  },
+
   // Work out the automatic status from progress. Leaves statuses set by hand alone.
-  resolveStatus(id, media) {
+  resolveStatus(id, media, watched = false) {
     this.fresh();
     const cur = this.statuses[id];
-    if (cur?.m || !this.progress[id]?.ep) return;
-    const total = media?.episodes || 0;
-    if (total && this.highestSeen(id) >= total && !this.unseen(id, total).count) this._autoStatus(id, 'completed');
-    else if (total || cur?.s !== 'completed') this._autoStatus(id, 'watching');
+    if (cur?.m) return;
+    const s = this.fitStatus(cur?.s, this.progress[id], media?.episodes || 0, watched);
+    if (s) this._autoStatus(id, s);
   },
 
   // Something started playing, whether or not its player reports a position.
   markStarted(id) {
     this.fresh();
     const cur = this.statuses[id];
-    if (!cur || (!cur.m && cur.s === 'planned')) this._autoStatus(id, 'watching');
+    if (!cur || (!cur.m && ['planned', 'hold', 'dropped'].includes(cur.s))) this._autoStatus(id, 'watching');
   },
 
   // Take a title out of My shows. Its watch history stays.
@@ -197,8 +216,10 @@ const Store = {
     try { localStorage.setItem('kv_player', JSON.stringify(this._prefs)); } catch {}
   },
 
-  // Watch progress: { [animeId]: { ep, at, hidden, upto, eps: { [ep]: { t, d, w, u } } } }
+  // Watch progress: { [animeId]: { ep, at, hidden, upto, ua, eps: { [ep]: { t, d, w, u } } } }
+  //   at: when it was last watched, 0 when an imported list didn't say
   //   upto: every episode up to this one was marked watched in one go
+  //   ua: when an import set upto, since `at` is then the older date from the list
   //   w: finished before, now being rewatched   u: marked unwatched by the user
   _progress: null,
 
@@ -229,14 +250,26 @@ const Store = {
     all[animeId] = entry;
     this._prune();
     this._saveProgress();
-    this.resolveStatus(animeId, Track.known(animeId));
+    this.resolveStatus(animeId, Track.known(animeId), true);
   },
 
   _prune() {
-    const all = this.progress, ids = Object.keys(all);
-    if (ids.length > MAX_TITLES) {
-      ids.sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, ids.length - MAX_TITLES).forEach(id => { this._touch(id); delete all[id]; });
-    }
+    const all = this.progress;
+    const keep = (ids, max) => {
+      if (ids.length > max) ids.sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, ids.length - max).forEach(id => { this._touch(id); delete all[id]; });
+    };
+    keep(Object.keys(all).filter(id => this._detailed(all[id])), MAX_DETAILED);
+    keep(Object.keys(all), MAX_TITLES);
+  },
+
+  _detailed(e) { for (const _ in e.eps) return true; return false; },
+
+  // For sync.js: tells whether _prune, rather than the user, is why an entry is missing from `progress`.
+  pruned(progress) {
+    const list = Object.values(progress), detailed = list.filter(e => this._detailed(e));
+    const oldest = (part, max) => (part.length >= max ? Math.min(...part.map(e => e.at || 0)) : -1);
+    const all = oldest(list, MAX_TITLES), some = oldest(detailed, MAX_DETAILED);
+    return e => (e.at || 0) <= all || (this._detailed(e) && (e.at || 0) <= some);
   },
 
   epProgress(animeId, ep) {
@@ -275,9 +308,11 @@ const Store = {
 
   // Released episodes not watched yet: everything after the furthest one finished, plus any marked
   // unwatched. Earlier gaps don't count, since people skip episodes or start here partway through.
-  unseen(animeId, released) {
-    const top = this.highestSeen(animeId);
-    const marked = Object.entries(this.progress[animeId]?.eps || {})
+  unseen(animeId, released) { return this._unseen(this.progress[animeId], released); },
+
+  _unseen(e, released) {
+    const top = this._top(e);
+    const marked = Object.entries(e?.eps || {})
       .filter(([n, p]) => p.u && +n < top && +n <= released).map(([n]) => +n);
     const count = Math.max(0, released - top) + marked.length;
     return { count, next: count ? Math.min(...marked, top + 1) : null };
@@ -310,7 +345,7 @@ const Store = {
     if (!e.ep) { delete all[animeId]; this._saveProgress(); this._dropAuto([animeId]); if (this.statuses[animeId]?.s === 'completed') this._reopen(animeId); showsChanged(); return; }
     this._prune();
     this._saveProgress();
-    this.resolveStatus(animeId, Track.known(animeId));
+    this.resolveStatus(animeId, Track.known(animeId), seen);
     showsChanged();
   },
 
@@ -318,7 +353,7 @@ const Store = {
   // Returns the furthest watched episode.
   _tidy(e) {
     while (e.upto > 0 && e.eps[e.upto]?.u) { delete e.eps[e.upto]; e.upto--; }
-    if (!e.upto) delete e.upto;
+    if (!e.upto) { delete e.upto; delete e.ua; }
     const top = this._top(e);
     for (const n of Object.keys(e.eps)) if (e.eps[n].u && +n > top) delete e.eps[n];
     return top;

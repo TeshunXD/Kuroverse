@@ -190,12 +190,21 @@ pal.body.addEventListener('click', e => {
 });
 
 /* ---------- profile drawer ---------- */
-function openProfile() {
+function openProfile(focus = '.drawer-close') {
   if (!syncUI.work) Object.assign(syncUI, { view: '', text: '', found: null, error: '' });
+  // A list being read, or waiting for an answer, stays where it was.
+  if (!importUI.run && !importUI.list) Object.assign(importUI, { view: '', text: '', error: '' });
   drawProfile();
   openSheet('profileSheet');
-  setTimeout(() => document.querySelector('#profileSheet .drawer-close')?.focus(), 30);
+  setTimeout(() => {
+    const el = document.querySelector('#profileSheet').querySelector(focus);
+    el?.focus();
+    if (focus !== '.drawer-close') el?.closest('.pd-sec')?.scrollIntoView({ block: 'start' });
+  }, 30);
 }
+
+// From the empty Library page.
+const openImport = () => openProfile('#importSec h4, #importSec [data-import]');
 
 function statsHTML() {
   const prog = Object.values(Store.progress);
@@ -240,6 +249,7 @@ function drawProfile() {
       ${sw('autoSkipOutro', 'Skip outros automatically', P.autoSkipOutro)}
       <p class="muted small">Auto skip works on direct streams that include intro and outro times.</p>
     </section>
+    <section class="pd-sec" id="importSec" aria-labelledby="importHead"></section>
     <section class="pd-sec" id="syncSec"></section>
     <section class="pd-sec" id="backupSec">
       <h3>Backup and transfer</h3>
@@ -254,11 +264,14 @@ function drawProfile() {
       <button class="btn btn-line full" data-wipe="search">${icon('search_off')}<span>Clear search history</span></button>
       <button class="btn btn-line full danger" data-wipe="watch">${icon('delete')}<span>Clear watch history</span></button>
     </section>`;
+  drawImport();
   drawSync();
 }
 
 document.getElementById('profileBody').addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'malFile') { if (t.files[0]) readList('mal', t.files[0]); t.value = ''; return; }
+  if (t.dataset.importhand !== undefined) { importUI.override = t.checked; drawImport('[data-importhand]'); return; }
   if (t.id === 'backupFile') { if (t.files[0]) readBackup(t.files[0]); t.value = ''; return; }
   if (t.dataset.pref) Store.setPref(t.dataset.pref, t.checked);
   if (t.dataset.setting) { Store.setSetting(t.dataset.setting, t.checked); if (t.dataset.setting === 'stars') Stars.sync(); }
@@ -271,6 +284,7 @@ document.getElementById('profileBody').addEventListener('click', e => {
   if (b.dataset.subsize) { Store.setPref('subSize', b.dataset.subsize); drawProfile(); }
   if (b.dataset.backup) backupAction(b.dataset.backup);
   if (b.dataset.sync) syncAction(b.dataset.sync);
+  if (b.dataset.import) importAction(b.dataset.import);
   if (b.dataset.wipe === 'search') { Store.clearSearches(); toast('Search history cleared'); }
   if (b.dataset.wipe === 'watch') {
     if (!confirm(clearHistoryText())) return;
@@ -296,7 +310,7 @@ const SYNC_ERRORS = {
 };
 const syncProblem = kind => ({ offline: 'You\'re offline. Try again when you\'re connected.', down: 'Sync isn\'t available right now. Nothing was changed. Try again later.', busy: 'Sync can\'t take this right now. Nothing was changed. Try again later.', big: 'There\'s more history here than sync can hold.', damaged: 'The synced copy for that code can\'t be read. Nothing was changed.' })[kind] || SYNC_ERRORS[kind] || SYNC_ERRORS.down;
 
-const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const syncErrorHTML = text => (text ? `<p class="backup-err" role="alert">${icon('error')}<span>${esc(text)}</span></p>` : '');
 
 function syncStatusHTML() {
@@ -423,6 +437,7 @@ async function syncAction(act) {
 
 document.getElementById('profileBody').addEventListener('submit', e => {
   e.preventDefault();
+  if (e.target.id === 'importForm' && !importUI.run) readList('anilist', e.target.querySelector('input').value);
   if (e.target.id === 'syncForm' && !syncUI.work) findCode(e.target.querySelector('input').value);
 });
 
@@ -462,6 +477,157 @@ function openSyncLink() {
 }
 // After the router has handled the same address change, which closes the drawer.
 document.addEventListener('synclink', () => setTimeout(openSyncLink));
+
+/* ---------- import a list ---------- */
+// view: '', 'anilist' (asks for a name) or 'mal' (asks for the file). `run` cancels the reading going on,
+// and `list` is what was read, waiting for the user to look it over.
+const importUI = { view: '', text: '', error: '', run: null, step: '', done: 0, total: 0, wait: 0, list: null, override: false, saving: false };
+
+const num = n => n.toLocaleString();
+// Long lists of names stay folded, and scroll when opened.
+const namesHTML = (label, names) => `<details class="imp-names"><summary>${label}</summary><ul tabindex="0" aria-label="Titles">${names.map(n => `<li dir="auto">${n}</li>`).join('')}</ul></details>`;
+
+function importStepText() {
+  const { step, done, total, wait } = importUI;
+  if (wait) return `AniList asked us to slow down. Carrying on in about ${wait} s.`;
+  if (step === 'mal' && total) return `Finding your shows on AniList: ${num(done)} of ${num(total)}`;
+  return step === 'mal' ? 'Reading the file…' : done ? `Reading the list: ${count(done, 'show')} so far` : 'Reading the list…';
+}
+
+// Only the text and bar change while it runs, so the Cancel button keeps its focus.
+function drawImportStep() {
+  const text = document.getElementById('importStep'), bar = document.getElementById('importBar');
+  if (!text) return;
+  text.textContent = importStepText();
+  if (importUI.total) bar.value = importUI.done / importUI.total; else bar.removeAttribute('value');
+}
+
+function importPreviewHTML(btn, cancel) {
+  const { list, override, saving } = importUI, p = ListImport.plan(list, override), n = p.changes.length;
+  const row = (label, v) => (v ? `<div><dt>${label}</dt><dd>${num(v)}</dd></div>` : '');
+  const one = p.hand.length === 1;
+  return `<div class="backup-box">
+      <h4 tabindex="-1">${n ? 'Import this list?' : 'Nothing to import'}</h4>
+      <p class="backup-name">${list.from}: ${esc(list.name)}, ${count(p.total, 'show')}</p>
+      <dl class="sync-sum imp-sum">${STATUSES_ORDER.map(s => row(STATUS_INFO[s][0], p.count[s])).join('')}</dl>
+      <h5>Compared with what's here</h5>
+      <dl class="sync-sum imp-sum">
+        ${row('New', p.fresh)}${row('Different, will be updated', p.updated)}${row('Different, stays as it is here', p.kept)}${row('Already the same', p.same)}
+      </dl>
+      ${p.full.length ? `<p class="backup-warn">My shows holds ${num(MAX_TITLES)} titles. ${num(p.full.length)} from this list won't fit and will be left out.</p>${namesHTML('Show which', p.full.map(esc))}` : ''}
+      ${list.unmatched.length ? `<p class="backup-warn">${count(list.unmatched.length, 'title')} couldn't be matched to AniList and will be left out.</p>${namesHTML('Show which', list.unmatched.map(esc))}` : ''}
+      ${p.hand.length ? `<p class="imp-hand">${one ? 'You set the status of 1 show' : `You set the status of ${num(p.hand.length)} shows`} here yourself, and the list says something else.</p>
+        ${namesHTML('Show which', p.hand.map(h => `${esc(h.title)}<small>${STATUS_INFO[h.here][0]} here, ${STATUS_INFO[h.list][0]} on the list</small>`))}
+        <label class="switch-row"><span>Use the list's status for ${one ? 'it' : 'them'}</span><input type="checkbox" class="switch" data-importhand${override ? ' checked' : ''}${saving ? ' disabled' : ''}></label>` : ''}
+      <p class="muted small">${n ? `Nothing is removed. Each show keeps its furthest progress${p.hand.length && !override ? ', and statuses you set yourself stay' : ''}.${Sync.isOn() ? ' Sync is on, so this reaches your other devices too.' : ''}` : `Everything on this list is already here.${p.kept ? ' Where the two differ, this site is further along or you set the status yourself.' : ''}`}</p>
+      ${syncErrorHTML(importUI.error)}
+      ${n ? btn('apply', 'playlist_add_check', saving ? 'Importing…' : `Import ${count(n, 'show')}`, 'btn-accent') + cancel : cancel.replace('>Cancel<', '>Close<')}
+    </div>`;
+}
+
+function drawImport(focus) {
+  const box = document.getElementById('importSec');
+  if (!box) return;
+  const { view, text, error, run, list, saving } = importUI, off = saving ? ' disabled' : '';
+  const btn = (act, ic, label, cls = 'btn-line') => `<button type="button" class="btn ${cls} full" data-import="${act}"${off}>${icon(ic)}<span>${label}</span></button>`;
+  const cancel = `<button type="button" class="btn btn-ghost full" data-import="cancel"${off}>Cancel</button>`;
+  let html = '<h3 id="importHead">Import a list</h3>';
+  if (run) {
+    html += `<div class="backup-box">
+        <h4 tabindex="-1">${importUI.step === 'mal' ? 'Reading your MyAnimeList export' : 'Reading your AniList list'}</h4>
+        <p id="importStep" role="status"></p>
+        <progress class="imp-bar" id="importBar" max="1" aria-label="Progress"></progress>
+        <p class="muted small">You can close this panel and carry on browsing. Nothing is saved until you've seen a summary.</p>
+        ${cancel}
+      </div>`;
+  } else if (list) html += importPreviewHTML(btn, cancel);
+  else if (view === 'anilist') {
+    html += `<form class="backup-box" id="importForm">
+        <label for="importUser">AniList username</label>
+        <p class="muted small">Or the address of your profile. Your profile has to be public, and you don't need to log in.</p>
+        <span class="input-ic">${icon('person')}<input id="importUser" type="text" value="${esc(text)}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="300"${error ? ' aria-invalid="true" aria-describedby="importErr"' : ''}></span>
+        <div id="importErr">${syncErrorHTML(error)}</div>
+        <button class="btn btn-accent full" type="submit">${icon('arrow_forward')}<span>Continue</span></button>
+        ${cancel}
+      </form>`;
+  } else if (view === 'mal') {
+    html += `<div class="backup-box">
+        <h4 tabindex="-1">MyAnimeList export file</h4>
+        <ol class="imp-steps">
+          <li>Log in to MyAnimeList and open <a href="https://myanimelist.net/panel.php?go=export" target="_blank" rel="noopener noreferrer">its export page</a>.</li>
+          <li>Export your anime list, not the manga one, and download the file.</li>
+          <li>Choose that file here. Its name ends in .xml.gz or .xml, and it doesn't need unpacking.</li>
+        </ol>
+        ${syncErrorHTML(error)}
+        ${btn('file', 'upload_file', 'Choose file', 'btn-accent')}
+        <input type="file" id="malFile" accept=".gz,.xml,application/gzip,application/x-gzip,application/xml,text/xml" hidden>
+        ${cancel}
+      </div>`;
+  } else {
+    html += `<p class="muted small">Bring your statuses and watched episodes from another site. Your list there isn't changed.</p>
+      ${btn('anilist', 'person_search', 'From AniList')}${btn('mal', 'upload_file', 'From MyAnimeList')}`;
+  }
+  // Keep the opened name lists open when the switch redraws the preview.
+  const open = [...box.querySelectorAll('details')].map(d => d.open);
+  box.innerHTML = html;
+  if (focus === '[data-importhand]') box.querySelectorAll('details').forEach((d, i) => { d.open = open[i]; });
+  if (run) drawImportStep();
+  if (focus) { box.querySelector(focus)?.focus({ preventScroll: focus !== 'h4' }); if (focus !== '[data-importhand]') box.scrollIntoView({ block: 'nearest' }); }
+}
+
+function setImportUI(change, focus) {
+  Object.assign(importUI, { error: '' }, change);
+  // Don't pull the focus away from another part of the page when the panel is closed.
+  drawImport(document.querySelector('#profileSheet.open') ? focus : undefined);
+}
+
+// Take in what other devices uploaded first, so the comparison is with the latest. Doesn't wait long.
+const syncFirst = () => (Sync.isOn() ? Promise.race([Sync.run(), new Promise(r => setTimeout(r, 6000))]) : null);
+
+async function readList(kind, source) {
+  importUI.run?.abort();
+  const run = new AbortController(), mine = () => importUI.run === run;
+  setImportUI({ run, step: kind, done: 0, total: 0, wait: 0, list: null, override: false, view: kind, text: kind === 'anilist' ? source : '' }, 'h4');
+  const step = change => { if (mine()) { Object.assign(importUI, change); drawImportStep(); } };
+  try {
+    const list = await ListImport[kind](source, { signal: run.signal, onWait: wait => step({ wait }), onProgress: (done, total) => step({ done, total }) });
+    await syncFirst();
+    if (!mine()) return;
+    setImportUI({ run: null, list }, 'h4');
+    if (!document.querySelector('#profileSheet.open')) toast('Your list is ready. Open Profile to finish the import');
+  } catch (err) {
+    if (!mine()) return;
+    if (!err.shown && !err.status && !(err instanceof TypeError)) console.error(err);
+    setImportUI({ run: null, error: ListImport.explain(err) }, kind === 'anilist' ? '#importUser' : '[data-import="file"]');
+    if (!document.querySelector('#profileSheet.open')) toast('Your list couldn\'t be read. Open Profile to see why');
+  }
+}
+
+async function importAction(act) {
+  if (importUI.saving) return;
+  if (act === 'anilist' || act === 'mal') { setImportUI({ view: act, text: '' }, act === 'mal' ? 'h4' : '#importUser'); return; }
+  if (act === 'file') { document.getElementById('malFile').click(); return; }
+  if (act === 'cancel') {
+    const { run, view } = importUI;
+    importUI.run = null;
+    run?.abort();
+    // From a running import back to where it started, from anywhere else back to the beginning.
+    setImportUI({ list: null, ...(run ? null : { view: '', text: '' }) }, run ? (view === 'mal' ? '[data-import="file"]' : '#importUser') : `[data-import="${view || 'anilist'}"]`);
+    return;
+  }
+  if (act !== 'apply' || !importUI.list) return;
+  setImportUI({ saving: true }, 'h4');
+  try {
+    await syncFirst();
+    const n = ListImport.apply(importUI.list, importUI.override);
+    Object.assign(importUI, { view: '', text: '', list: null, saving: false, override: false });
+    router.go('/library/watchlist'); // also closes the drawer
+    toast(`${count(n, 'show')} imported`);
+  } catch (err) {
+    if (!err.kind) console.error(err);
+    setImportUI({ saving: false, error: err.kind === 'room' ? err.message : ListImport.explain(err) }, '[data-import="apply"]');
+  }
+}
 
 /* ---------- backup ---------- */
 let pendingBackup = null;

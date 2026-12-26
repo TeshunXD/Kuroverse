@@ -10,14 +10,14 @@ Pushing to `main` deploys automatically. The repository is connected in Cloudfla
 
 ## Pages
 
-Home (featured deck, continue watching, new episodes for you, newly released, trending, this season, recommendations from your history, next season), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, sync and backups.
+Home (featured deck, continue watching, new episodes for you, newly released, trending, this season, recommendations from your history, next season), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, list import, sync and backups.
 
 ## Smart tracking
 
 Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync.
 
 - **My shows and watch status.** Every show you add or start has a status: Watching, Planned, Completed, On hold or Dropped. Change it from the show's page, filter by it in Library → My shows. Adding a show makes it Planned, starting it makes it Watching, and finishing the last episode makes it Completed. A status you pick yourself stays until you change it or choose "Update automatically" in the same menu.
-- **New episodes.** Home shows a row of shows with released episodes you haven't watched; each poster plays the next one. The number on Home in the navigation is how many shows that is. Release data comes from AniList, up to 200 shows per request, and is reused for 15 minutes.
+- **New episodes.** Home shows a row of shows with released episodes you haven't watched; each poster plays the next one. The number on Home in the navigation is how many shows that is. Release data comes from AniList, up to 200 shows per request, and is reused for 15 minutes (a day for shows that have finished airing).
   - "Not watched" means after the furthest episode you finished, plus any you marked unwatched. Earlier gaps are ignored.
   - On hold, Dropped and Completed shows never appear. A Planned show you haven't started appears while it is airing or within 30 days of its last episode, so old series on your list don't fill the row. Library shows the unseen count for the rest.
 - **Marking episodes.** The ⋮ button on an episode marks it, or every episode up to it, as watched or unwatched. Do this for sources that don't report a position (VidNest and other plain embeds), since watching there isn't recorded.
@@ -28,10 +28,34 @@ Everything here is kept in the browser's localStorage. There are no accounts, an
 | --- | --- |
 | `kv_watchlist` | Shows you added or gave a status yourself |
 | `kv_status` | Status of each show, and whether you set it by hand |
-| `kv_progress` | Watch position per episode (the 500 most recent titles) |
+| `kv_progress` | Watch history: up to 5,000 titles, of which the 500 most recent can have a position per episode. The oldest go first |
 | `kv_player`, `kv_settings`, `kv_searches` | Player defaults, appearance, recent searches |
 | `kv_sync`, `kv_syncdoc` | Only with sync: this device's code and last result, and the record of when each thing changed. Not in backups |
 | `kv_trackcache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
+
+## Importing a list
+
+Profile drawer → Import a list, or the button on an empty Library page. It brings in statuses and how many episodes were watched, and shows a summary before saving anything. The code is `public/src/js/import.js`.
+
+- **AniList:** a username or profile address. The profile has to be public; there is no login.
+- **MyAnimeList:** the export file from its [export page](https://myanimelist.net/panel.php?go=export) (`.xml.gz` or `.xml`). The file is read in the browser and never uploaded. Only the MyAnimeList ids are sent, to AniList, to find the matching shows, 250 per request. Titles AniList doesn't have are listed by name and left out.
+
+| On the list | Here |
+| --- | --- |
+| Watching | Watching |
+| Completed | Completed, with every episode watched |
+| Paused, On-Hold | On hold |
+| Dropped | Dropped |
+| Planning, Plan to Watch | Planned |
+| Repeating, rewatching | Completed, with Continue at the rewatch position |
+
+The site's own rules still apply on top: a show with every episode watched is Completed, a planned one with progress is Watching, and a completed one that is missing episodes is Watching.
+
+**When a show is already here.** Nothing is removed, and the furthest progress wins. A status you set by hand stays unless you turn on "Use the list's status for them" in the summary. An automatic one stays if you've watched further here than the list says; otherwise it takes the list's. When both have the same number of episodes, the later change wins (MyAnimeList gives no dates, so there it is the list's). Importing the same list again changes nothing.
+
+**Imported statuses are automatic,** so watching updates them as usual. An imported On hold or Dropped stays until you next watch or mark an episode of that show.
+
+**Limits.** My shows and history hold up to 5,000 titles through an import. If a list is longer, the summary says how many won't fit and names them; shows being watched go in first and plans last. Files can be 10 MB, or 40 MB unpacked, and one with a DOCTYPE is refused. Scores, notes and tags are never stored.
 
 ## Sync between devices
 
@@ -45,7 +69,9 @@ Profile drawer → Sync between devices. Turning it on makes a private code; ent
 
 **Ending it.** "Stop syncing on this device" keeps local data and the synced copy. "Delete my synced data" removes the synced copy; other devices stop the next time they sync and keep what they have.
 
-**Limits.** An hour of watching is about 12 uploads, 12 rows written and 24 rows read. The free plan allows 100,000 Worker requests and 100,000 rows written a day. New codes are limited to 10 an hour per address (counted in memory, never stored) and 1,000 a day in total, and stop when the database reaches 400 MB. One code holds up to 1 MB of encrypted data.
+**Limits.** An hour of watching is about 12 uploads, 12 rows written and 24 rows read. The free plan allows 100,000 Worker requests and 100,000 rows written a day. New codes are limited to 10 an hour per address (counted in memory, never stored) and 1,000 a day in total, and stop when the database reaches 400 MB. One code holds up to 1 MB of encrypted data; 5,000 imported titles take about 0.16 MB, and 500 titles with 60 saved positions each on top of that bring it to about 0.7 MB.
+
+**Record format.** The record is written as format 2 when it has more than 500 titles of history or an imported On hold or Dropped, and as format 1 otherwise. Tabs still running a version from before list imports refuse format 2 and ask to be reloaded, because they would cut the history to 500 titles.
 
 ### One-time setup
 
