@@ -10,7 +10,7 @@
     {
       "binding": "DB",
       "database_name": "kuroverse-sync",
-      "database_id": "REPLACE_WITH_DATABASE_ID",
+      "database_id": "c4135a2c-4f62-4e3c-95e1-12125f0bcf93",
       "migrations_dir": "migrations"
     }
   ]

@@ -52,7 +52,7 @@ Profile drawer → Sync between devices. Turning it on makes a private code; ent
 Sync needs a Cloudflare D1 database. Do this before deploying: `wrangler.jsonc` has a placeholder id that Cloudflare won't accept.
 
 1. Create a D1 database named `kuroverse-sync` (dashboard: Storage & Databases → D1, or `npx wrangler d1 create kuroverse-sync`).
-2. Put its id in `wrangler.jsonc` in place of `REPLACE_WITH_DATABASE_ID`.
+2. Put its id in `wrangler.jsonc` as `database_id`, replacing the one there.
 3. Create the tables: run `npx wrangler d1 migrations apply kuroverse-sync --remote`, or paste `migrations/0001_sync.sql` into the database's console.
 4. Push to `main`.
 
