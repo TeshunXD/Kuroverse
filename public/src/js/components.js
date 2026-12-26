@@ -280,6 +280,8 @@ function countdown(sec) {
   return d ? `${d}d ${h}h ${m}m` : `${pad(h)}:${pad(m)}:${pad(sec % 60)}`;
 }
 
+const clearHistoryText = () => `Clear your whole watch history? Continue watching and episode progress will be reset${Sync.isOn() ? ' on all your synced devices' : ''}.`;
+
 function toast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg;

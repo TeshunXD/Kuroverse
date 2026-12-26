@@ -6,20 +6,41 @@ const FINISHED_AT = 0.9;    // fraction of an episode that counts as watched
 const MAX_TITLES = 500;     // titles with saved progress; the oldest go first
 
 const Store = {
+  // What localStorage held when shows and history were last read or written here.
+  _raw: {},
+
+  _read(key) { return (this._raw[key] = localStorage.getItem(key)); },
+
+  _write(key, value) {
+    const raw = JSON.stringify(value);
+    try { localStorage.setItem(key, raw); this._raw[key] = raw; } catch {}
+    document.dispatchEvent(new CustomEvent('saved'));
+  },
+
+  // Titles changed in this tab since sync.js last looked. Null means any of them may have.
+  touched: new Set(),
+  _touch(id) { this.touched?.add(String(id)); },
+
+  // Called before every change. If another tab wrote since we last looked, start from its data instead
+  // of writing our older copy over it.
+  fresh() {
+    try {
+      for (const [key, raw] of Object.entries(this._raw)) if (localStorage.getItem(key) !== raw) { this.reload(); return; }
+    } catch {}
+  },
+
   _wl: null,
 
   get watchlist() {
     if (!this._wl) {
-      try { this._wl = JSON.parse(localStorage.getItem('kv_watchlist') || '[]'); }
+      try { this._wl = JSON.parse(this._read('kv_watchlist') || '[]'); }
       catch { this._wl = []; }
       if (!Array.isArray(this._wl)) this._wl = [];
     }
     return this._wl;
   },
 
-  saveWl() {
-    try { localStorage.setItem('kv_watchlist', JSON.stringify(this._wl)); } catch {}
-  },
+  saveWl() { this._write('kv_watchlist', this._wl); },
 
   isInWatchlist(id) {
     return this.watchlist.includes(id);
@@ -33,7 +54,7 @@ const Store = {
   get statuses() {
     if (!this._status) {
       let saved = null;
-      try { saved = JSON.parse(localStorage.getItem('kv_status')); } catch {}
+      try { saved = JSON.parse(this._read('kv_status')); } catch {}
       if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
         // Saved titles always have a status, even ones added by a tab still running an older version.
         this._status = this.fillStatuses(saved, this.watchlist, {});
@@ -57,9 +78,7 @@ const Store = {
     return statuses;
   },
 
-  _saveStatus() {
-    try { localStorage.setItem('kv_status', JSON.stringify(this._status || {})); } catch {}
-  },
+  _saveStatus() { this._write('kv_status', this._status || {}); },
 
   status(id) {
     const s = this.statuses[id]?.s;
@@ -71,6 +90,8 @@ const Store = {
   // Set by the user. It stays until they change it.
   setStatus(id, s) {
     if (!STATUSES_ORDER.includes(s)) return;
+    this.fresh();
+    this._touch(id);
     this.statuses[id] = { s, m: 1, at: Date.now() };
     if (!this.isInWatchlist(Number(id))) { this.watchlist.push(Number(id)); this.saveWl(); }
     this._saveStatus();
@@ -79,7 +100,9 @@ const Store = {
 
   // Hand a status back to automatic updates.
   releaseStatus(id, media) {
+    this.fresh();
     const e = this.progress[id];
+    this._touch(id);
     this.statuses[id] = { s: e?.ep ? 'watching' : 'planned', m: 0, at: Date.now() };
     this._saveStatus();
     this.resolveStatus(id, media);
@@ -89,6 +112,7 @@ const Store = {
   _autoStatus(id, s) {
     const cur = this.statuses[id];
     if (cur?.m || cur?.s === s) return;
+    this._touch(id);
     this.statuses[id] = { s, m: 0, at: Date.now() };
     this._saveStatus();
     showsChanged();
@@ -96,6 +120,7 @@ const Store = {
 
   // Work out the automatic status from progress. Leaves statuses set by hand alone.
   resolveStatus(id, media) {
+    this.fresh();
     const cur = this.statuses[id];
     if (cur?.m || !this.progress[id]?.ep) return;
     const total = media?.episodes || 0;
@@ -105,12 +130,15 @@ const Store = {
 
   // Something started playing, whether or not its player reports a position.
   markStarted(id) {
+    this.fresh();
     const cur = this.statuses[id];
     if (!cur || (!cur.m && cur.s === 'planned')) this._autoStatus(id, 'watching');
   },
 
   // Take a title out of My shows. Its watch history stays.
   removeShow(id) {
+    this.fresh();
+    this._touch(id);
     delete this.statuses[id];
     this._saveStatus();
     const i = this.watchlist.indexOf(Number(id));
@@ -120,7 +148,9 @@ const Store = {
 
   // One-click add and remove. Returns true when added.
   toggleShow(id) {
+    this.fresh();
     if (this.status(id)) { this.removeShow(id); return false; }
+    this._touch(id);
     if (!this.isInWatchlist(id)) { this.watchlist.push(id); this.saveWl(); }
     this._autoStatus(id, this.progress[id]?.ep ? 'watching' : 'planned');
     this.resolveStatus(id, Track.known(id));
@@ -133,6 +163,7 @@ const Store = {
     for (const id of ids) {
       const cur = this.statuses[id];
       if (!cur || cur.m || cur.s !== 'watching') continue;
+      this._touch(id);
       if (this.isInWatchlist(Number(id))) this.statuses[id] = { ...cur, s: 'planned' };
       else delete this.statuses[id];
       changed = true;
@@ -173,7 +204,7 @@ const Store = {
 
   get progress() {
     if (!this._progress) {
-      try { this._progress = JSON.parse(localStorage.getItem('kv_progress') || '{}') || {}; }
+      try { this._progress = JSON.parse(this._read('kv_progress') || '{}') || {}; }
       catch { this._progress = {}; }
     }
     return this._progress;
@@ -181,6 +212,8 @@ const Store = {
 
   saveProgress(animeId, ep, t, d) {
     if (!(d > 0) || !(t >= 0)) return;
+    this.fresh();
+    this._touch(animeId);
     const all = this.progress;
     const entry = all[animeId] || { eps: {} };
     const was = entry.eps[ep];
@@ -202,7 +235,7 @@ const Store = {
   _prune() {
     const all = this.progress, ids = Object.keys(all);
     if (ids.length > MAX_TITLES) {
-      ids.sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, ids.length - MAX_TITLES).forEach(id => delete all[id]);
+      ids.sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, ids.length - MAX_TITLES).forEach(id => { this._touch(id); delete all[id]; });
     }
   },
 
@@ -252,6 +285,8 @@ const Store = {
 
   // Mark one episode (from = to) or a run of them as watched or not.
   markEpisodes(animeId, from, to, seen) {
+    this.fresh();
+    this._touch(animeId);
     const all = this.progress;
     const e = all[animeId] || { ep: 0, eps: {} };
     e.eps = e.eps || {};
@@ -292,6 +327,7 @@ const Store = {
   // Every episode was marked unwatched, so an automatic Completed no longer holds.
   _reopen(id) {
     if (this.statuses[id].m) return;
+    this._touch(id);
     this.statuses[id] = { s: 'watching', m: 0, at: Date.now() };
     this._dropAuto([id]);
   },
@@ -302,28 +338,32 @@ const Store = {
 
   // Hide a title from Continue Watching without deleting its history.
   hideContinue(animeId) {
+    this.fresh();
     const e = this.progress[animeId];
     if (!e) return;
+    this._touch(animeId);
     e.hidden = true;
     this._saveProgress();
   },
 
   removeProgress(animeId) {
+    this.fresh();
+    this._touch(animeId);
     delete this.progress[animeId];
     this._saveProgress();
     this._dropAuto([animeId]);
   },
 
   clearProgress() {
+    this.fresh();
     const ids = Object.keys(this.progress);
+    ids.forEach(id => this._touch(id));
     this._progress = {};
     this._saveProgress();
     this._dropAuto(ids);
   },
 
-  _saveProgress() {
-    try { localStorage.setItem('kv_progress', JSON.stringify(this._progress || {})); } catch {}
-  },
+  _saveProgress() { this._write('kv_progress', this._progress || {}); },
 
   // Fraction watched of one episode (0..1), or null if never started.
   epFraction(animeId, ep) {
@@ -372,6 +412,7 @@ const Store = {
   // Forget what's in memory and read localStorage again.
   reload() {
     this._wl = this._prefs = this._progress = this._settings = this._status = null;
+    this._raw = {};
   },
 
   // Response cache: memory first, then sessionStorage so reloads stay fast.

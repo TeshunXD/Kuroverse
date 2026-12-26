@@ -202,27 +202,55 @@ const Backup = (() => {
     Object.values(KEYS).forEach(k => { if (typeof snap[k] === 'string') localStorage.setItem(k, snap[k]); });
   }
 
-  // Write everything or nothing. The old data is saved first; if a write fails it goes back, and if the
-  // browser dies halfway, recover() puts it back on the next load.
-  function apply(parsed, mode) {
-    const next = mode === 'merge' ? merged(current(), parsed.data) : parsed.data;
-    const values = {};
-    for (const [k, key] of Object.entries(KEYS)) if (next[k] !== undefined) values[key] = JSON.stringify(next[k]);
+  // Write these keys, or none of them. A null removes the key. The old data is saved first; if a write
+  // fails it goes back, and if the browser dies halfway, recover() puts it back on the next load.
+  function commit(values) {
     const before = snapshot();
-    const noRoom = 'There isn\'t enough storage space in this browser. Nothing was changed.';
+    const noRoom = Object.assign(new Error('There isn\'t enough storage space in this browser. Nothing was changed.'), { kind: 'room' });
     try { localStorage.setItem(JOURNAL, JSON.stringify(before)); }
-    catch { localStorage.removeItem(JOURNAL); throw new Error(noRoom); }
+    catch { localStorage.removeItem(JOURNAL); throw noRoom; }
     try {
-      Object.values(KEYS).forEach(k => localStorage.removeItem(k));
-      Object.entries(values).forEach(([k, v]) => localStorage.setItem(k, v));
+      Object.keys(values).forEach(k => localStorage.removeItem(k));
+      Object.entries(values).forEach(([k, v]) => { if (v !== null) localStorage.setItem(k, v); });
     } catch {
       restore(before);
       localStorage.removeItem(JOURNAL);
-      throw new Error(noRoom);
+      throw noRoom;
     }
     localStorage.removeItem(JOURNAL);
     Store.reload();
-    Object.keys(Store.progress).forEach(id => { if (Store.status(id)) Store.resolveStatus(id, Track.known(id)); });
+  }
+
+  const updateStatuses = ids => ids.forEach(id => { if (Store.status(id)) Store.resolveStatus(id, Track.known(id)); });
+
+  function apply(parsed, mode) {
+    const next = mode === 'merge' ? merged(current(), parsed.data) : parsed.data;
+    const none = { watchlist: '[]', status: '{}', progress: '{}' }; // sections the file doesn't have
+    commit(Object.fromEntries(Object.entries(KEYS).map(([k, key]) => [key, next[k] === undefined ? none[k] ?? null : JSON.stringify(next[k])])));
+    Store.touched = null;
+    updateStatuses(Object.keys(Store.progress));
+    document.dispatchEvent(new CustomEvent('saved'));
+  }
+
+  /* For sync.js: shows and history only, through the same checks, merge and write as an import. */
+  const SHARED = ['watchlist', 'status', 'progress'];
+
+  const pick = data => Object.fromEntries(SHARED.map(k => [k, clean[k](data[k]).value]));
+  const shared = () => pick({ watchlist: Store.watchlist, status: Store.statuses, progress: Store.progress });
+
+  // What this device has, combined with a copy from elsewhere.
+  function combine(data) {
+    const { watchlist, status, progress } = merged({ ...shared(), searches: [] }, pick(data));
+    return { watchlist, status, progress };
+  }
+
+  // Replace shows and history. Player defaults, appearance and searches aren't touched.
+  function replaceShared(data) {
+    const old = Store.progress;
+    const next = pick(data);
+    commit(Object.fromEntries(SHARED.map(k => [KEYS[k], JSON.stringify(next[k])])));
+    updateStatuses(Object.keys(next.progress).filter(id => JSON.stringify(next.progress[id].eps) !== JSON.stringify(old[id]?.eps)));
+    document.dispatchEvent(new CustomEvent('saved'));
   }
 
   function recover() {
@@ -236,6 +264,6 @@ const Backup = (() => {
     } catch {}
   }
 
-  return { download, build, read, parse, apply, recover };
+  return { download, build, read, parse, apply, recover, shared, combine, replaceShared };
 })();
 Backup.recover();

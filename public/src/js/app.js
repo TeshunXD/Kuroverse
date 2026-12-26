@@ -45,6 +45,7 @@ function syncNav(path) {
 
 document.addEventListener('route', e => {
   document.title = 'Kuroverse';
+  pageStale = false; // the page is about to be drawn from current data
   closeSheets();
   Menu.close();
   requestAnimationFrame(() => syncNav(e.detail.path));
@@ -85,6 +86,7 @@ function closeSheets() {
   if (document.body.classList.contains('sheet-open')) {
     document.body.classList.remove('sheet-open');
     lastFocus?.focus?.({ preventScroll: true });
+    refreshPage();
   }
 }
 
@@ -189,29 +191,35 @@ pal.body.addEventListener('click', e => {
 
 /* ---------- profile drawer ---------- */
 function openProfile() {
+  if (!syncUI.work) Object.assign(syncUI, { view: '', text: '', found: null, error: '' });
   drawProfile();
   openSheet('profileSheet');
   setTimeout(() => document.querySelector('#profileSheet .drawer-close')?.focus(), 30);
 }
 
-function drawProfile() {
+function statsHTML() {
   const prog = Object.values(Store.progress);
   let finished = 0, seconds = 0;
   Object.keys(Store.progress).forEach(id => { finished += Store.seenCount(id); });
   prog.forEach(e => Object.values(e.eps || {}).forEach(p => { seconds += p.t || 0; }));
   const hours = seconds / 3600;
-  const P = Store.prefs, S = Store.settings;
-  const sw = (key, label, on, kind = 'pref') => `<label class="switch-row"><span>${label}</span><input type="checkbox" class="switch" data-${kind}="${key}"${on ? ' checked' : ''}></label>`;
-  document.getElementById('profileBody').innerHTML = `
-    <section class="pd-sec">
-      <h3>On this device</h3>
+  return `
       <dl class="stats">
         <div><dt>Titles started</dt><dd>${prog.length}</dd></div>
         <div><dt>Episodes finished</dt><dd>${finished}</dd></div>
         <div><dt>Time watched</dt><dd>${hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.round(seconds / 60)} min`}</dd></div>
         <div><dt>My shows</dt><dd>${Object.keys(Store.statuses).length}</dd></div>
       </dl>
-      <p class="muted small">There are no accounts. Your history, shows and settings stay in this browser unless you move them with a backup.</p>
+      <p class="muted small">${Sync.isOn() ? 'Your shows and history sync with your other devices. Settings stay on this one.' : 'There are no accounts. Your history, shows and settings stay in this browser unless you turn on sync or move them with a backup.'}</p>`;
+}
+
+function drawProfile() {
+  const P = Store.prefs, S = Store.settings;
+  const sw = (key, label, on, kind = 'pref') => `<label class="switch-row"><span>${label}</span><input type="checkbox" class="switch" data-${kind}="${key}"${on ? ' checked' : ''}></label>`;
+  document.getElementById('profileBody').innerHTML = `
+    <section class="pd-sec">
+      <h3>On this device</h3>
+<div id="pdStats">${statsHTML()}</div>
     </section>
     <section class="pd-sec">
       <h3>Appearance</h3>
@@ -232,6 +240,7 @@ function drawProfile() {
       ${sw('autoSkipOutro', 'Skip outros automatically', P.autoSkipOutro)}
       <p class="muted small">Auto skip works on direct streams that include intro and outro times.</p>
     </section>
+    <section class="pd-sec" id="syncSec"></section>
     <section class="pd-sec" id="backupSec">
       <h3>Backup and transfer</h3>
       <p class="muted small">Save everything to a file, then import it in another browser or on another device.</p>
@@ -245,6 +254,7 @@ function drawProfile() {
       <button class="btn btn-line full" data-wipe="search">${icon('search_off')}<span>Clear search history</span></button>
       <button class="btn btn-line full danger" data-wipe="watch">${icon('delete')}<span>Clear watch history</span></button>
     </section>`;
+  drawSync();
 }
 
 document.getElementById('profileBody').addEventListener('change', e => {
@@ -260,12 +270,198 @@ document.getElementById('profileBody').addEventListener('click', e => {
   if (b.dataset.lang) { Store.setPref('lang', b.dataset.lang); drawProfile(); }
   if (b.dataset.subsize) { Store.setPref('subSize', b.dataset.subsize); drawProfile(); }
   if (b.dataset.backup) backupAction(b.dataset.backup);
+  if (b.dataset.sync) syncAction(b.dataset.sync);
   if (b.dataset.wipe === 'search') { Store.clearSearches(); toast('Search history cleared'); }
   if (b.dataset.wipe === 'watch') {
-    if (!confirm('Clear your whole watch history? Continue watching and episode progress will be reset.')) return;
+    if (!confirm(clearHistoryText())) return;
     Store.clearProgress(); toast('Watch history cleared'); drawProfile(); Page.onWatchChange?.();
   }
 });
+
+/* ---------- sync between devices ---------- */
+// What the section shows when it isn't simply on or off: 'enter' a code, 'join' (the preview) or the 'code' itself.
+const syncUI = { view: '', text: '', found: null, error: '', work: '' };
+
+const SYNC_ERRORS = {
+  offline: 'You\'re offline. Changes are saved on this device and sync when you\'re back.',
+  down: 'Sync isn\'t responding. Your changes are saved on this device, and it keeps trying.',
+  busy: 'Sync is busy right now. Your changes are saved on this device, and it tries again later.',
+  big: 'There\'s more history here than sync can hold, so new changes aren\'t uploading. They\'re saved on this device. Removing old titles from your history makes room.',
+  room: 'This browser is out of storage space, so new changes aren\'t syncing.',
+  newer: 'Another device uses a newer version of Kuroverse. Reload this page to keep syncing.',
+  damaged: 'The synced copy can\'t be read. Your data on this device is fine. Stop syncing here, then turn sync on again for a new code.',
+  unsupported: 'This browser is too old for sync. Update it, or use a backup instead.',
+  gone: 'No synced data was found for that code. It may have been deleted.',
+  code: 'That isn\'t a sync code. Check for a missing or mistyped character.'
+};
+const syncProblem = kind => ({ offline: 'You\'re offline. Try again when you\'re connected.', down: 'Sync isn\'t available right now. Nothing was changed. Try again later.', busy: 'Sync can\'t take this right now. Nothing was changed. Try again later.', big: 'There\'s more history here than sync can hold.', damaged: 'The synced copy for that code can\'t be read. Nothing was changed.' })[kind] || SYNC_ERRORS[kind] || SYNC_ERRORS.down;
+
+const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const syncErrorHTML = text => (text ? `<p class="backup-err" role="alert">${icon('error')}<span>${esc(text)}</span></p>` : '');
+
+function syncStatusHTML() {
+  const s = Sync.status();
+  if (s.busy && !s.err) return `${icon('sync')}<span>Syncing…</span>`;
+  const last = s.okAt ? `Last synced ${timeAgo(s.okAt)}.` : 'Not synced yet.';
+  if (s.err) return `${icon('cloud_off')}<span>${esc(SYNC_ERRORS[s.err] || SYNC_ERRORS.down)} ${last}</span>`;
+  return `${icon('cloud_done')}<span>${last}${s.waiting ? ' New changes upload shortly.' : ''}</span>`;
+}
+
+function drawSyncStatus() {
+  const el = document.getElementById('syncStatus');
+  if (!el) return;
+  const html = syncStatusHTML();
+  if (el._html !== html) { el._html = html; el.innerHTML = html; }
+  el.classList.toggle('bad', !!Sync.status().err);
+}
+
+function drawSync(focus) {
+  const box = document.getElementById('syncSec');
+  if (!box) return;
+  const { view, found, error, work } = syncUI, on = Sync.isOn(), off = work ? ' disabled' : '';
+  const btn = (act, ic, label, cls = 'btn-line') => `<button class="btn ${cls} full" data-sync="${act}"${off}>${icon(ic)}<span>${label}</span></button>`;
+  const cancel = `<button class="btn btn-ghost full" data-sync="cancel"${off}>Cancel</button>`;
+  let html = '<h3>Sync between devices</h3>';
+
+  if (view === 'join' && found) {
+    const { there, here, after, back } = found;
+    const line = c => `${count(c.shows, 'show')}, ${c.history} with history`;
+    html += `<div class="backup-box">
+        <h4 tabindex="-1">Combine with this device?</h4>
+        <dl class="sync-sum">
+          <div><dt>Synced</dt><dd>${line(there)}</dd></div>
+          <div><dt>This device</dt><dd>${line(here)}</dd></div>
+          <div><dt>Combined</dt><dd>${line(after)}</dd></div>
+        </dl>
+        ${on ? '<p class="backup-warn">This device already syncs with a different code. It will leave that one and use this one.</p>' : ''}
+        ${back ? `<p class="backup-warn">${back === 1 ? '1 show you removed on another device is still here. It will come back on all of them.' : `${back} shows you removed on another device are still here. They will come back on all of them.`}</p>` : ''}
+        <p class="muted small">Nothing is lost. Each episode keeps its furthest progress. Continue only if this code is yours, since everything here will be shared with it.</p>
+        ${btn('join', 'sync', work === 'join' ? 'Combining…' : 'Combine and sync', 'btn-accent')}
+        ${cancel}
+      </div>`;
+  } else if (view === 'enter') {
+    html += `<form class="backup-box" id="syncForm">
+        <label for="syncCode">Sync code</label>
+        <p class="muted small">On a device that already syncs, open this section and choose Show code.</p>
+        <span class="input-ic">${icon('key')}<input id="syncCode" type="text" value="${esc(syncUI.text)}" placeholder="XXXX-XXXX-…" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="300"${error ? ' aria-invalid="true" aria-describedby="syncErr"' : ''}></span>
+        <div id="syncErr">${syncErrorHTML(error)}</div>
+        <button class="btn btn-accent full" type="submit"${off}>${icon('arrow_forward')}<span>${work === 'find' ? 'Looking it up…' : 'Continue'}</span></button>
+        ${cancel}
+      </form>`;
+  } else if (on) {
+    html += `<p class="sync-status" id="syncStatus" role="status"></p>`;
+    if (view === 'code') html += `<div class="backup-box">
+        <h4 tabindex="-1">Your sync code</h4>
+        <p class="sync-code">${Sync.pretty(Sync.code()).split('-').map(g => `<span>${g}</span>`).join('')}</p>
+        <p>Enter it on another device, or open the link there.</p>
+        ${btn('copy', 'content_copy', 'Copy code')}${btn('copylink', 'link', 'Copy link')}
+        <p class="muted small">Keep it private. Anyone with the code or link can see and change your synced shows and history. It can't be recovered if you lose it on every device.</p>
+        <button class="btn btn-ghost full" data-sync="cancel">Hide code</button>
+      </div>`;
+    else html += btn('code', 'key', 'Show code');
+    html += btn('now', 'sync', 'Sync now')
+      + btn('stop', 'sync_disabled', work === 'stop' ? 'Stopping…' : 'Stop syncing on this device')
+      + btn('erase', 'delete', work === 'erase' ? 'Deleting…' : 'Delete my synced data', 'btn-line danger')
+      + syncErrorHTML(error);
+  } else {
+    html += `${Sync.status().gone ? `<p class="backup-warn sync-gone" role="status">Sync has ended on this device. The synced copy was deleted from another device, or not used for over a year. Your shows and history are still here.</p>` : ''}
+      <p class="muted small">Keep shows, statuses and watch history the same on your phone and computer. No account: a private code links your devices, and your data is encrypted before it leaves this one.</p>
+      ${btn('start', 'sync', work === 'start' ? 'Turning on…' : 'Turn on sync')}${btn('enter', 'key', 'I have a code')}${syncErrorHTML(error)}`;
+  }
+  box.innerHTML = html;
+  box.dataset.on = on;
+  document.getElementById('pdStats').innerHTML = statsHTML();
+  drawSyncStatus();
+  if (focus) { const el = box.querySelector(focus) || box.querySelector('[data-sync]'); el?.focus(); box.scrollIntoView({ block: 'nearest' }); }
+}
+
+function setSyncUI(change, focus) {
+  Object.assign(syncUI, { error: '', work: '' }, change);
+  drawSync(focus);
+}
+
+async function findCode(text) {
+  const code = Sync.readCode(text);
+  if (!code) { setSyncUI({ view: 'enter', text, error: SYNC_ERRORS.code }, '#syncCode'); return; }
+  if (code === Sync.code()) { setSyncUI({ view: '', text: '' }, '[data-sync]'); toast('This device already syncs with that code'); return; }
+  setSyncUI({ view: 'enter', text, work: 'find' });
+  try {
+    const found = await Sync.preview(code);
+    if (syncUI.work === 'find') setSyncUI({ view: 'join', found, text: '' }, 'h4');
+  } catch (err) {
+    if (syncUI.work === 'find') setSyncUI({ error: syncProblem(err.kind) }, '#syncCode');
+  }
+}
+
+async function syncAction(act) {
+  if (syncUI.work) return;
+  if (act === 'enter') { Sync.clearGone(); setSyncUI({ view: 'enter', text: '' }, '#syncCode'); return; }
+  if (act === 'cancel') { const v = syncUI.view; setSyncUI({ view: '', text: '', found: null }, v === 'code' ? '[data-sync="code"]' : '[data-sync="enter"]'); return; }
+  if (act === 'code') { setSyncUI({ view: 'code' }, 'h4'); return; }
+  if (act === 'now') { Sync.run(); return; }
+  if (act === 'copy' || act === 'copylink') {
+    const code = Sync.code();
+    if (!code) return;
+    try { await navigator.clipboard.writeText(act === 'copy' ? Sync.pretty(code) : Sync.link(code)); toast(act === 'copy' ? 'Code copied' : 'Link copied'); }
+    catch { toast('Couldn\'t copy. Select the code and copy it yourself.'); }
+    return;
+  }
+  if (act === 'stop' && !confirm('Stop syncing on this device? Everything here stays. To sync again you\'ll need the code from another device.')) return;
+  if (act === 'erase' && !confirm('Delete your synced data? Sync ends on all your devices. Each one keeps the shows and history it has now.')) return;
+  setSyncUI({ work: act });
+  document.querySelector('#profileSheet .drawer-close').focus(); // the pressed button is disabled now
+  try {
+    if (act === 'start') { await Sync.start(); setSyncUI({ view: 'code' }, 'h4'); toast('Sync is on'); }
+    if (act === 'join') { await Sync.join(syncUI.found); setSyncUI({ view: '', found: null }, '[data-sync]'); toast('Devices combined'); Track.sync(); }
+    if (act === 'stop') { await Sync.stop(); setSyncUI({ view: '' }, '[data-sync]'); toast('Sync stopped on this device'); }
+    if (act === 'erase') { await Sync.erase(); setSyncUI({ view: '' }, '[data-sync]'); toast('Synced data deleted'); }
+  } catch (err) {
+    if (!err.kind) console.error(err);
+    setSyncUI({ error: syncProblem(err.kind) }, `[data-sync="${act}"]`);
+  }
+}
+
+document.getElementById('profileBody').addEventListener('submit', e => {
+  e.preventDefault();
+  if (e.target.id === 'syncForm' && !syncUI.work) findCode(e.target.querySelector('input').value);
+});
+
+// The state changed here or in another tab.
+let syncWasGone = !!Sync.status().gone;
+document.addEventListener('sync', () => {
+  const box = document.getElementById('syncSec'), { gone } = Sync.status();
+  if (gone && !syncWasGone) toast('Sync has ended. Your data is safe.');
+  syncWasGone = !!gone;
+  if (box && box.dataset.on !== String(Sync.isOn()) && !syncUI.work) {
+    if (syncUI.view === 'code') syncUI.view = '';
+    drawSync();
+  } else drawSyncStatus();
+});
+setInterval(() => { if (document.querySelector('#profileSheet.open')) drawSyncStatus(); }, 20000);
+
+// Data came in from another device. Redraw the page once nothing is open on top of it.
+let pageStale = false;
+document.addEventListener('synced', () => {
+  pageStale = true;
+  const stats = document.getElementById('pdStats');
+  if (stats) stats.innerHTML = statsHTML();
+  refreshPage();
+});
+function refreshPage() {
+  if (!pageStale || Player.isOpen() || document.body.classList.contains('sheet-open')) return;
+  pageStale = false;
+  if (router.path.startsWith('/library')) router.resolve(); // may list titles this page hasn't loaded
+  else { Page.onWatchChange?.(); Page.onShows?.(); }
+}
+
+function openSyncLink() {
+  const text = Sync.takeLinked();
+  if (text === null) return;
+  openProfile();
+  findCode(text);
+}
+// After the router has handled the same address change, which closes the drawer.
+document.addEventListener('synclink', () => setTimeout(openSyncLink));
 
 /* ---------- backup ---------- */
 let pendingBackup = null;
@@ -303,7 +499,7 @@ function backupAction(act) {
   if (act === 'pick') { document.getElementById('backupFile').click(); return; }
   if (act === 'cancel') { pendingBackup = null; panel.innerHTML = ''; document.querySelector('[data-backup="pick"]').focus(); return; }
   if (!pendingBackup) return;
-  if (act === 'replace' && !confirm('Replace everything on this device with the backup? Your shows, history and settings here will be deleted.')) return;
+  if (act === 'replace' && !confirm(`Replace everything on this device with the backup? Your shows, history and settings here will be deleted.${Sync.isOn() ? ' Sync is on, so shows and history change on your other devices too.' : ''}`)) return;
   try {
     Backup.apply(pendingBackup, act);
   } catch (err) {
@@ -390,6 +586,7 @@ document.addEventListener('player:close', () => {
   if (history.state?.kvPlayer) history.back();
   Stars.sync();
   Page.onWatchChange?.();
+  refreshPage();
   Track.sync();
 });
 addEventListener('popstate', () => {
@@ -466,3 +663,4 @@ updateWlBadge();
 Track.updateBadge();
 Stars.sync();
 router.resolve();
+openSyncLink();

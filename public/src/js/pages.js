@@ -533,7 +533,7 @@ function nextUpHTML(list) {
 async function renderLibrary({ tab }, query, tok) {
   const TABS = [['continue', 'Continue watching'], ['watchlist', 'My shows'], ['history', 'History']];
   if (!TABS.some(([k]) => k === tab)) tab = 'continue';
-  beginPage(`<div class="wrap">${pageHead('Library', 'Saved in this browser.')}
+  beginPage(`<div class="wrap">${pageHead('Library', Sync.isOn() ? 'Synced between your devices.' : 'Saved in this browser.')}
     ${tabsHTML(TABS, tab, k => `#/library/${k}`)}<div id="lib">${tab === 'history' ? '' : skeletonGrid(12)}</div></div>`);
   moveInk(app);
   const box = app.querySelector('#lib');
@@ -591,10 +591,10 @@ async function renderLibrary({ tab }, query, tok) {
       Page.onWatchChange = draw;
     } else {
       const entries = Object.entries(Store.progress).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
-      if (!entries.length) { box.innerHTML = emptyHTML('history', 'No watch history', 'Episodes you watch are recorded here, on this device only.'); return; }
+      if (!entries.length) { box.innerHTML = emptyHTML('history', 'No watch history', Sync.isOn() ? 'Episodes you watch on any of your synced devices are recorded here.' : 'Episodes you watch are recorded here, on this device only.'); return; }
       box.innerHTML = `<div class="lib-bar"><span>${entries.length} ${entries.length === 1 ? 'title' : 'titles'}</span><button class="btn btn-ghost sm" id="clearHist">${icon('delete')}<span>Clear history</span></button></div><div class="hist" id="hist">${entries.map(() => '<div class="hist-row skel" style="height:76px"></div>').join('')}</div>`;
       box.querySelector('#clearHist').addEventListener('click', () => {
-        if (!confirm('Clear your whole watch history? Continue watching and episode progress will be reset.')) return;
+        if (!confirm(clearHistoryText())) return;
         Store.clearProgress();
         toast('Watch history cleared');
         router.resolve();

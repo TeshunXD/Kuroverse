@@ -225,6 +225,7 @@ const Player = (() => {
     saveProgressNow();
     const tok = ++S.token;
     const newAnime = S.animeId !== animeId;
+    S.savedSpot = '';
     teardownPlayback();
     hideNextCard();
     closeMenu();
@@ -959,6 +960,10 @@ const Player = (() => {
   // ---------- progress ----------
   function saveProgressNow(force) {
     if (S.animeId == null) return;
+    // Left paused here while another device or tab carried on: don't put this older spot on top.
+    const spot = `${S.animeId}:${S.ep}:${Math.round(mediaTime())}`;
+    if (!force && spot === S.savedSpot) { S.lastSave = Date.now(); return; }
+    S.savedSpot = spot;
     if (S.mode === 'native' && S.started) {
       const v = el.video;
       if (Number.isFinite(v.duration) && v.duration > 0) {

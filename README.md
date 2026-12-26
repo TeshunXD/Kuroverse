@@ -4,17 +4,17 @@ Anime browsing and streaming site. Catalog data comes from the public AniList AP
 
 ## How it's served
 
-A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. Every other `/api/*` path returns 404.
+A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)). Every other `/api/*` path returns 404.
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
 ## Pages
 
-Home (featured deck, continue watching, new episodes for you, newly released, trending, this season, recommendations from your history, next season), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults and backups.
+Home (featured deck, continue watching, new episodes for you, newly released, trending, this season, recommendations from your history, next season), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, sync and backups.
 
 ## Smart tracking
 
-Everything here is kept in the browser's localStorage. There are no accounts and no server storage.
+Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync.
 
 - **My shows and watch status.** Every show you add or start has a status: Watching, Planned, Completed, On hold or Dropped. Change it from the show's page, filter by it in Library → My shows. Adding a show makes it Planned, starting it makes it Watching, and finishing the last episode makes it Completed. A status you pick yourself stays until you change it or choose "Update automatically" in the same menu.
 - **New episodes.** Home shows a row of shows with released episodes you haven't watched; each poster plays the next one. The number on Home in the navigation is how many shows that is. Release data comes from AniList, up to 200 shows per request, and is reused for 15 minutes.
@@ -30,7 +30,33 @@ Everything here is kept in the browser's localStorage. There are no accounts and
 | `kv_status` | Status of each show, and whether you set it by hand |
 | `kv_progress` | Watch position per episode (the 500 most recent titles) |
 | `kv_player`, `kv_settings`, `kv_searches` | Player defaults, appearance, recent searches |
+| `kv_sync`, `kv_syncdoc` | Only with sync: this device's code and last result, and the record of when each thing changed. Not in backups |
 | `kv_trackcache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
+
+## Sync between devices
+
+Profile drawer → Sync between devices. Turning it on makes a private code; enter it on another device, or open the link there, and confirm. After that shows, statuses and watch history stay the same on all of them. Player defaults, appearance and searches stay on each device.
+
+**When it syncs.** On load, when you return to the tab or reconnect, 3 seconds after a change, every 5 minutes while an episode plays, and when the page is hidden or closed. The page always works from local data, so everything still works offline or when sync is down.
+
+**What is stored.** The code has 130 random bits and stays in the browser. Two separate keys are derived from it (HKDF-SHA-256): a credential, sent in the `Authorization` header, and an AES-256-GCM key that is never sent. The database holds one row per code: a SHA-256 of the credential, a version number, the compressed and encrypted data, and the day it was last used. No one with only the database can read it, and a lost code can't be recovered. Anyone with the code can read and change the data. Rows unused for 400 days are removed.
+
+**How changes are combined** (`public/src/js/sync.js`). Every value has the time it last changed, and removed things stay as "removed at" for 400 days. Combining two copies takes the later of each value, so the order doesn't matter and an older copy can't undo a removal. "Watched" is kept apart from the position, so restarting a finished episode elsewhere doesn't unmark it. Each upload names the version it started from; if another device was first, the server refuses it and the browser combines the two and tries again. Linking a new device uses the same merge as importing a backup, so nothing on it is lost, even shows removed elsewhere.
+
+**Ending it.** "Stop syncing on this device" keeps local data and the synced copy. "Delete my synced data" removes the synced copy; other devices stop the next time they sync and keep what they have.
+
+**Limits.** An hour of watching is about 12 uploads, 12 rows written and 24 rows read. The free plan allows 100,000 Worker requests and 100,000 rows written a day. New codes are limited to 10 an hour per address (counted in memory, never stored) and 1,000 a day in total, and stop when the database reaches 400 MB. One code holds up to 1 MB of encrypted data.
+
+### One-time setup
+
+Sync needs a Cloudflare D1 database. Do this before deploying: `wrangler.jsonc` has a placeholder id that Cloudflare won't accept.
+
+1. Create a D1 database named `kuroverse-sync` (dashboard: Storage & Databases → D1, or `npx wrangler d1 create kuroverse-sync`).
+2. Put its id in `wrangler.jsonc` in place of `REPLACE_WITH_DATABASE_ID`.
+3. Create the tables: run `npx wrangler d1 migrations apply kuroverse-sync --remote`, or paste `migrations/0001_sync.sql` into the database's console.
+4. Push to `main`.
+
+If the database or its tables are missing, the rest of the site works as usual and sync says it isn't available.
 
 ## Installing it as an app
 
@@ -47,10 +73,13 @@ Phones: open the site and choose Install app (Android) or Share → Add to Home 
 - **MegaPlay** plays under our own controls. Its frame takes no input, so its control bar stays hidden, and our play/pause, seek bar, ±10s, mute, fullscreen, theater, keyboard shortcuts, resume, Skip intro/outro (with the same times as the HD streams), auto skip and auto next drive it through its player API. If it reports a playback error, the player moves to the next source. If a phone blocks our play command, taps go through to the video until it starts. It has no API for volume level, speed, quality or subtitle choice, so those buttons are hidden for it.
 - **Other embeds** (VidNest etc.) have no API, so they use their own controls; episode navigation, source choice and SUB/DUB still work around them.
 
-Watch progress and player settings are saved in the browser's localStorage.
+Watch progress and player settings are saved in the browser's localStorage. While an episode sits paused, its position isn't saved again, so it can't overwrite a later one from another device.
 
 ## Local preview
 
 ```
+npx wrangler d1 migrations apply kuroverse-sync --local   # once, for sync
 npx wrangler dev
 ```
+
+This uses a D1 database on your own machine, never the real one.
