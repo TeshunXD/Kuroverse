@@ -75,7 +75,7 @@ Profile drawer → Sync between devices. Turning it on makes a private code; ent
 
 ### One-time setup
 
-Sync needs a Cloudflare D1 database. Do this before deploying: `wrangler.jsonc` has a placeholder id that Cloudflare won't accept.
+Sync needs a Cloudflare D1 database. The live site already has one, and its id is in `wrangler.jsonc`. To run your own copy on another Cloudflare account, do this before deploying.
 
 1. Create a D1 database named `kuroverse-sync` (dashboard: Storage & Databases → D1, or `npx wrangler d1 create kuroverse-sync`).
 2. Put its id in `wrangler.jsonc` as `database_id`, replacing the one there.
