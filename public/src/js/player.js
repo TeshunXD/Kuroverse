@@ -1728,6 +1728,7 @@ const Player = (() => {
   function embedStarted() {
     if (S.started) return;
     S.started = true;
+    Store.markStarted(S.animeId);
     clearTimer('startup');
     const s = S.current;
     if (s && s.health !== 'ok') { s.health = 'ok'; s.reason = ''; renderServers(); }

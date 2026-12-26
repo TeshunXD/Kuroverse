@@ -107,6 +107,32 @@ const AL = {
     };
   },
 
+  // Card data plus airing data for the user's shows. One request covers up to 200 titles; a second is
+  // needed only for airing shows with no next episode date, to learn how far they have actually got.
+  async tracked(ids) {
+    const out = [];
+    const now = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunks = [];
+      for (let k = i; k < Math.min(i + 200, ids.length); k += 50) chunks.push(ids.slice(k, Math.min(k + 50, i + 200)).map(Number));
+      const data = await this.query(`query { ${chunks.map((c, k) => `
+        m${k}: Page(perPage: 50) { media(id_in: [${c}], type: ANIME) { ${this.cardFields} endDate { year month day } } }
+        s${k}: Page(perPage: 50) { airingSchedules(mediaId_in: [${c}], airingAt_greater: ${now - 8 * 86400}, airingAt_lesser: ${now}, sort: TIME_DESC) { mediaId episode airingAt } }`).join('')} }`);
+      const last = new Map();
+      chunks.forEach((c, k) => data[`s${k}`].airingSchedules.forEach(a => { if (!last.has(a.mediaId)) last.set(a.mediaId, { episode: a.episode, airingAt: a.airingAt }); }));
+      const media = chunks.flatMap((c, k) => data[`m${k}`].media);
+      const unsure = media.filter(m => (m.status === 'RELEASING' || m.status === 'HIATUS') && !m.nextAiringEpisode && !last.has(m.id));
+      for (let k = 0; k < unsure.length; k += 50) {
+        const part = unsure.slice(k, k + 50);
+        const more = await this.query(`query { ${part.map(m => `a${m.id}: Page(perPage: 1) { airingSchedules(mediaId: ${m.id}, airingAt_lesser: ${now}, sort: TIME_DESC) { episode airingAt } }`).join('\n')} }`);
+        part.forEach(m => { const a = more[`a${m.id}`]?.airingSchedules?.[0]; if (a) last.set(m.id, a); });
+      }
+      media.forEach(m => { m.lastAired = last.get(m.id) || null; });
+      out.push(...media);
+    }
+    return out;
+  },
+
   // Media for the user's own lists plus recommendations from one title.
   async personal(ids, recFrom) {
     const f = this.cardFields;

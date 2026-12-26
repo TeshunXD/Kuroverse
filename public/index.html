@@ -6,6 +6,11 @@
 <meta name="theme-color" content="#0e0e0f">
 <meta name="description" content="Watch anime with sub and dub, track episodes, and find your next show.">
 <title>Kuroverse</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Kuroverse">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://graphql.anilist.co">
@@ -24,12 +29,12 @@
     <a class="brand" href="#/" aria-label="Kuroverse home">Kuroverse</a>
     <nav class="nav-pill" id="navPill" aria-label="Main">
       <i class="nav-ink" aria-hidden="true"></i>
-      <a data-nav="home" href="#/">Home</a>
+      <a data-nav="home" href="#/">Home <b class="count new" data-new-count title="Shows with new episodes" hidden></b></a>
       <a data-nav="discover" href="#/discover/trending">Discover</a>
       <a data-nav="browse" href="#/browse">Browse</a>
       <a data-nav="genres" href="#/genres">Genres</a>
       <a data-nav="schedule" href="#/schedule">Schedule</a>
-      <a data-nav="library" href="#/library">Library <b class="count" data-wl-count title="Titles in your watchlist" hidden></b></a>
+      <a data-nav="library" href="#/library">Library <b class="count" data-wl-count title="Titles in My shows" hidden></b></a>
     </nav>
     <div class="top-actions">
       <button class="top-search" onclick="openSearch()" aria-label="Search">
@@ -61,7 +66,7 @@
 </footer>
 
 <nav class="tabbar" aria-label="Main">
-  <a data-nav="home" href="#/"><span class="material-symbols-rounded" aria-hidden="true">home</span>Home</a>
+  <a data-nav="home" href="#/"><span class="material-symbols-rounded" aria-hidden="true">home</span>Home<b class="count new" data-new-count hidden></b></a>
   <a data-nav="discover" href="#/discover/trending"><span class="material-symbols-rounded" aria-hidden="true">explore</span>Discover</a>
   <a data-nav="browse" href="#/browse"><span class="material-symbols-rounded" aria-hidden="true">grid_view</span>Browse</a>
   <a data-nav="schedule" href="#/schedule"><span class="material-symbols-rounded" aria-hidden="true">calendar_month</span>Schedule</a>
@@ -105,8 +110,10 @@
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js" defer></script>
 <script src="src/js/api.js" defer></script>
 <script src="src/js/store.js" defer></script>
+<script src="src/js/backup.js" defer></script>
 <script src="src/js/router.js" defer></script>
 <script src="src/js/components.js" defer></script>
+<script src="src/js/track.js" defer></script>
 <script src="src/js/subs.js" defer></script>
 <script src="src/js/player.js" defer></script>
 <script src="src/js/pages.js" defer></script>

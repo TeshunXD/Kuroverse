@@ -46,6 +46,7 @@ function syncNav(path) {
 document.addEventListener('route', e => {
   document.title = 'Kuroverse';
   closeSheets();
+  Menu.close();
   requestAnimationFrame(() => syncNav(e.detail.path));
 });
 addEventListener('resize', () => { syncNav(router.path); moveInk(document); });
@@ -196,7 +197,8 @@ function openProfile() {
 function drawProfile() {
   const prog = Object.values(Store.progress);
   let finished = 0, seconds = 0;
-  prog.forEach(e => Object.values(e.eps || {}).forEach(p => { seconds += p.t || 0; if (p.d > 0 && p.t / p.d >= 0.9) finished++; }));
+  Object.keys(Store.progress).forEach(id => { finished += Store.seenCount(id); });
+  prog.forEach(e => Object.values(e.eps || {}).forEach(p => { seconds += p.t || 0; }));
   const hours = seconds / 3600;
   const P = Store.prefs, S = Store.settings;
   const sw = (key, label, on, kind = 'pref') => `<label class="switch-row"><span>${label}</span><input type="checkbox" class="switch" data-${kind}="${key}"${on ? ' checked' : ''}></label>`;
@@ -207,9 +209,9 @@ function drawProfile() {
         <div><dt>Titles started</dt><dd>${prog.length}</dd></div>
         <div><dt>Episodes finished</dt><dd>${finished}</dd></div>
         <div><dt>Time watched</dt><dd>${hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.round(seconds / 60)} min`}</dd></div>
-        <div><dt>Watchlist</dt><dd>${Store.watchlist.length}</dd></div>
+        <div><dt>My shows</dt><dd>${Object.keys(Store.statuses).length}</dd></div>
       </dl>
-      <p class="muted small">There are no accounts. Your history, watchlist and settings stay in this browser.</p>
+      <p class="muted small">There are no accounts. Your history, shows and settings stay in this browser unless you move them with a backup.</p>
     </section>
     <section class="pd-sec">
       <h3>Appearance</h3>
@@ -230,6 +232,14 @@ function drawProfile() {
       ${sw('autoSkipOutro', 'Skip outros automatically', P.autoSkipOutro)}
       <p class="muted small">Auto skip works on direct streams that include intro and outro times.</p>
     </section>
+    <section class="pd-sec" id="backupSec">
+      <h3>Backup and transfer</h3>
+      <p class="muted small">Save everything to a file, then import it in another browser or on another device.</p>
+      <button class="btn btn-line full" data-backup="export">${icon('download')}<span>Export my data</span></button>
+      <button class="btn btn-line full" data-backup="pick">${icon('upload')}<span>Import a backup</span></button>
+      <input type="file" id="backupFile" accept=".json,application/json" hidden>
+      <div id="backupPanel" aria-live="polite"></div>
+    </section>
     <section class="pd-sec">
       <h3>Data</h3>
       <button class="btn btn-line full" data-wipe="search">${icon('search_off')}<span>Clear search history</span></button>
@@ -239,6 +249,7 @@ function drawProfile() {
 
 document.getElementById('profileBody').addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'backupFile') { if (t.files[0]) readBackup(t.files[0]); t.value = ''; return; }
   if (t.dataset.pref) Store.setPref(t.dataset.pref, t.checked);
   if (t.dataset.setting) { Store.setSetting(t.dataset.setting, t.checked); if (t.dataset.setting === 'stars') Stars.sync(); }
 });
@@ -248,12 +259,64 @@ document.getElementById('profileBody').addEventListener('click', e => {
   if (b.dataset.accent) { Store.setSetting('accent', b.dataset.accent); applyAccent(); drawProfile(); document.querySelector(`[data-accent="${b.dataset.accent}"]`)?.focus(); }
   if (b.dataset.lang) { Store.setPref('lang', b.dataset.lang); drawProfile(); }
   if (b.dataset.subsize) { Store.setPref('subSize', b.dataset.subsize); drawProfile(); }
+  if (b.dataset.backup) backupAction(b.dataset.backup);
   if (b.dataset.wipe === 'search') { Store.clearSearches(); toast('Search history cleared'); }
   if (b.dataset.wipe === 'watch') {
     if (!confirm('Clear your whole watch history? Continue watching and episode progress will be reset.')) return;
     Store.clearProgress(); toast('Watch history cleared'); drawProfile(); Page.onWatchChange?.();
   }
 });
+
+/* ---------- backup ---------- */
+let pendingBackup = null;
+
+async function readBackup(file) {
+  const panel = document.getElementById('backupPanel');
+  pendingBackup = null;
+  try {
+    const b = await Backup.read(file);
+    pendingBackup = b;
+    const { shows, history } = b.counts;
+    const made = b.exportedAt ? `, saved ${new Date(b.exportedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}` : '';
+    panel.innerHTML = `
+      <div class="backup-box">
+        <h4 tabindex="-1">Import this backup?</h4>
+        <p class="backup-name">${esc(file.name.slice(0, 80))}</p>
+        <p>${shows} ${shows === 1 ? 'show' : 'shows'} and ${history} with watch history${esc(made)}.</p>
+        ${b.skipped ? `<p class="backup-warn">${b.skipped} ${b.skipped === 1 ? 'entry isn\'t' : 'entries aren\'t'} valid and will be left out.</p>` : ''}
+        <button class="btn btn-accent full" data-backup="merge">${icon('merge')}<span>Merge</span></button>
+        <p class="muted small">Adds to what's here and keeps the furthest progress. This device's settings stay.</p>
+        <button class="btn btn-line full danger" data-backup="replace">${icon('swap_horiz')}<span>Replace</span></button>
+        <p class="muted small">Deletes what's here and uses the backup, settings included.</p>
+        <button class="btn btn-ghost full" data-backup="cancel">Cancel</button>
+      </div>`;
+    panel.querySelector('h4').focus();
+  } catch (err) {
+    panel.innerHTML = `<p class="backup-err" role="alert">${icon('error')}<span>${esc(err.message)}</span></p>`;
+  }
+  panel.scrollIntoView({ block: 'nearest' });
+}
+
+function backupAction(act) {
+  const panel = document.getElementById('backupPanel');
+  if (act === 'export') { Backup.download(); toast('Backup saved to your downloads'); return; }
+  if (act === 'pick') { document.getElementById('backupFile').click(); return; }
+  if (act === 'cancel') { pendingBackup = null; panel.innerHTML = ''; document.querySelector('[data-backup="pick"]').focus(); return; }
+  if (!pendingBackup) return;
+  if (act === 'replace' && !confirm('Replace everything on this device with the backup? Your shows, history and settings here will be deleted.')) return;
+  try {
+    Backup.apply(pendingBackup, act);
+  } catch (err) {
+    panel.innerHTML = `<p class="backup-err" role="alert">${icon('error')}<span>${esc(err.message)}</span></p>`;
+    return;
+  }
+  pendingBackup = null;
+  applyAccent();
+  Stars.sync();
+  router.resolve(); // also closes the drawer
+  Track.sync();
+  toast(act === 'merge' ? 'Backup merged' : 'Backup restored');
+}
 
 /* ---------- starfield ---------- */
 const Stars = (() => {
@@ -327,6 +390,7 @@ document.addEventListener('player:close', () => {
   if (history.state?.kvPlayer) history.back();
   Stars.sync();
   Page.onWatchChange?.();
+  Track.sync();
 });
 addEventListener('popstate', () => {
   if (Player.isOpen() && !history.state?.kvPlayer) Player.close();
@@ -341,7 +405,7 @@ document.addEventListener('click', e => {
     Store.hideContinue(hide.dataset.hide);
     const card = hide.closest('.cw');
     card?.classList.add('out');
-    setTimeout(() => { Page.onWatchChange?.(); }, 200);
+    setTimeout(() => { Page.onWatchChange?.(); showsChanged(); }, 200);
     toast('Removed from continue watching');
   }
 });
@@ -365,6 +429,25 @@ document.addEventListener('keydown', e => {
   else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
 });
 
+/* ---------- shows: badges and new episodes ---------- */
+document.addEventListener('shows', () => {
+  updateWlBadge();
+  Track.updateBadge();
+  syncNav(router.path); // the active pill resizes with the badge
+  Page.onShows?.();
+  // A show that was just added has no airing data yet.
+  clearTimeout(Track.timer);
+  Track.timer = setTimeout(() => { if (!Track.fresh()) Track.sync(); }, 400);
+});
+document.addEventListener('route', () => { if (!Track.fresh()) Track.sync(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !Track.fresh()) Track.sync(); });
+
+/* ---------- installed app ---------- */
+// sw.js only supplies the offline page. It stores no site files, so it can't serve old ones.
+if ('serviceWorker' in navigator) {
+  addEventListener('load', () => { navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); });
+}
+
 /* ---------- routes ---------- */
 router.on('/', renderHome);
 router.on('/discover', (p, q, t) => renderDiscover({ tab: 'trending' }, q, t));
@@ -380,5 +463,6 @@ router.on('*', renderNotFound);
 
 router.init();
 updateWlBadge();
+Track.updateBadge();
 Stars.sync();
 router.resolve();

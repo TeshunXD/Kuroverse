@@ -1,11 +1,12 @@
 // Page renderers. Each gets (params, query, tok); tok goes stale when the user navigates away.
 const app = document.getElementById('app');
-const Page = { onWatchChange: null, cleanup: [] };
+const Page = { onWatchChange: null, onShows: null, cleanup: [] };
 
 function beginPage(html, cls = '') {
   Page.cleanup.forEach(fn => { try { fn(); } catch {} });
   Page.cleanup = [];
   Page.onWatchChange = null;
+  Page.onShows = null;
   app.className = 'page ' + cls;
   app.innerHTML = html;
   app.classList.remove('enter');
@@ -66,8 +67,8 @@ async function renderHome(params, query, tok) {
       <div class="hero-copy"><div class="skel" style="height:44px;width:min(520px,80%);margin:0 auto 14px"></div><div class="skel" style="height:14px;width:min(420px,70%);margin:0 auto"></div></div></section>
     <div class="wrap rows">${skeletonRow('Trending now')}${skeletonRow('Newly released')}</div>`, 'is-home');
 
-  const progressIds = Object.entries(Store.progress).filter(([, e]) => e?.ep && !e.hidden)
-    .sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).map(([id]) => Number(id)).slice(0, 30);
+  const continueIds = () => continueEntries().map(([id]) => Number(id)).slice(0, 30);
+  const progressIds = continueIds();
   const recFrom = progressIds[0] || Store.watchlist[Store.watchlist.length - 1] || 0;
 
   let home, personal = null;
@@ -87,7 +88,7 @@ async function renderHome(params, query, tok) {
   const byId = {};
   (personal?.list || []).forEach(m => { byId[m.id] = m; });
   const rows = [];
-  rows.push(`<div id="cwSlot"></div>`);
+  rows.push(`<div id="cwSlot"></div><div id="newSlot"></div>`);
   if (home.recent.length) rows.push(rowHTML({ title: 'Newly released', sub: 'Episodes that aired this week', more: '#/schedule', items: home.recent.map(a => cardHTML(a.media, { epBadge: a.episode, note: timeAgo(a.airingAt * 1000) })).join('') }));
   rows.push(rowHTML({ title: 'Trending now', more: '#/discover/trending', items: home.trending.map(m => cardHTML(m)).join('') }));
   if (home.season.length) rows.push(rowHTML({ title: `This season`, sub: esc(home.labels.season), more: `#/browse?season=${getCurrentSeason()}&year=${new Date().getFullYear()}`, items: home.season.map(m => cardHTML(m)).join('') }));
@@ -102,18 +103,29 @@ async function renderHome(params, query, tok) {
   initHero(home.trending.slice(0, 8), tok);
   initRows(app);
 
-  const drawContinue = () => {
-    const slot = document.getElementById('cwSlot');
-    if (!slot) return;
-    const items = continueItems(byId).slice(0, 12);
-    slot.innerHTML = items.length ? rowHTML({ title: 'Continue watching', more: '#/library/continue', items: items.map(continueCardHTML).join('') }) : '';
+  // Skip the redraw when nothing changed, so images and scroll position stay put.
+  const fill = (slotId, html) => {
+    const slot = document.getElementById(slotId);
+    if (!slot || slot._html === html) return;
+    slot._html = html;
+    slot.innerHTML = html;
     initRows(slot);
   };
+  const drawContinue = () => {
+    const items = continueItems(byId).slice(0, 12);
+    fill('cwSlot', items.length ? rowHTML({ title: 'Continue watching', more: '#/library/continue', items: items.map(continueCardHTML).join('') }) : '');
+  };
+  // Filled from airing data as it arrives, so the page never waits for it.
+  const drawNew = () => {
+    const list = Track.news().slice(0, 30);
+    fill('newSlot', list.length ? rowHTML({ title: 'New episodes', sub: 'Released episodes you haven\'t watched yet', more: '#/library/watchlist?sort=new', items: list.map(newCardHTML).join('') }) : '');
+  };
   drawContinue();
+  drawNew();
+  Page.onShows = () => { drawContinue(); drawNew(); };
   Page.onWatchChange = () => {
     // New titles need fresh media; the rest redraw from what we have.
-    const missing = Object.keys(Store.progress).some(id => !byId[id] && !Store.progress[id].hidden);
-    if (missing) router.resolve(); else drawContinue();
+    if (continueIds().some(id => !byId[id])) router.resolve(); else drawContinue();
   };
 }
 
@@ -418,20 +430,44 @@ async function renderSchedule(params, query, tok) {
   const key = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const sel = days.find(d => key(d) === query.day) || today;
   const mine = query.mine === '1';
+  const isMine = id => { const s = Store.status(id); return !!s && s !== 'dropped'; };
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const href = (d, m = mine) => `#/schedule?day=${key(d)}${m ? '&mine=1' : ''}`;
 
   beginPage(`<div class="wrap narrow">
     ${pageHead('Airing schedule', `Times are shown in your time zone${tz ? ` (${esc(tz.replace(/_/g, ' '))})` : ''}.`,
-      `<a class="chip${mine ? ' is-on' : ''}" href="${href(sel, !mine)}" aria-pressed="${mine}">${icon(mine ? 'check' : 'bookmark')}My watchlist only</a>`)}
+      `<a class="chip${mine ? ' is-on' : ''}" href="${href(sel, !mine)}" aria-pressed="${mine}">${icon(mine ? 'check' : 'bookmark')}My schedule</a>`)}
+    ${mine ? '<div id="nextUp"></div>' : ''}
     <nav class="day-pills" aria-label="Day">${days.map(d => {
       const isToday = key(d) === key(today);
-      return `<a class="day${key(d) === key(sel) ? ' on' : ''}" href="${href(d)}" ${key(d) === key(sel) ? 'aria-current="date"' : ''}>
+      return `<a class="day${key(d) === key(sel) ? ' on' : ''}" href="${href(d)}" data-day="${key(d)}" ${key(d) === key(sel) ? 'aria-current="date"' : ''}>
         <span>${isToday ? 'Today' : d.toLocaleDateString(undefined, { weekday: 'short' })}</span><b>${d.getDate()}</b></a>`;
     }).join('')}</nav>
     <div id="tl" class="timeline">${Array(6).fill('<div class="tl-row"><div class="tl-time skel" style="height:14px;width:44px"></div><div class="tl-card skel" style="height:84px"></div></div>').join('')}</div>
   </div>`);
   app.querySelector('.day.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+
+  // Countdowns tick once a second and stop when the page changes.
+  const tick = () => app.querySelectorAll('[data-until]').forEach(el => {
+    const left = Number(el.dataset.until) - Date.now() / 1000;
+    const text = left > 0 ? `${el.dataset.pre || ''}${countdown(left)}` : 'Airing now';
+    if (el.textContent !== text) el.textContent = text;
+  });
+  const timer = setInterval(tick, 1000);
+  Page.cleanup.push(() => clearInterval(timer));
+
+  if (mine) {
+    const drawNext = () => {
+      const box = document.getElementById('nextUp');
+      if (!box) return;
+      const list = Track.upcoming();
+      app.querySelectorAll('[data-day]').forEach(a => a.classList.toggle('has-mine', list.some(m => key(new Date(m.nextAiringEpisode.airingAt * 1000)) === a.dataset.day)));
+      box.innerHTML = list.length ? nextUpHTML(list) : '';
+      tick();
+    };
+    drawNext();
+    Page.onShows = drawNext;
+  }
 
   const from = Math.floor(sel.getTime() / 1000);
   const to = from + 86400;
@@ -443,10 +479,11 @@ async function renderSchedule(params, query, tok) {
     return;
   }
   if (!router.live(tok)) return;
-  if (mine) list = list.filter(a => Store.isInWatchlist(a.media.id));
+  if (mine) list = list.filter(a => isMine(a.media.id));
   const tl = app.querySelector('#tl');
   if (!list.length) {
-    tl.innerHTML = emptyHTML('event_busy', mine ? 'Nothing from your watchlist airs this day' : 'Nothing airs this day', mine ? 'Turn off the watchlist filter to see everything.' : '');
+    tl.innerHTML = emptyHTML('event_busy', mine ? 'None of your shows air this day' : 'Nothing airs this day',
+      !mine ? '' : Object.keys(Store.statuses).length ? 'Pick another day, or turn off My schedule to see everything.' : 'Add shows from their page and they\'ll appear here.');
     return;
   }
   const now = Date.now() / 1000;
@@ -457,48 +494,55 @@ async function renderSchedule(params, query, tok) {
     let marker = '';
     if (!nowPlaced && !aired && key(sel) === key(today)) { nowPlaced = true; marker = `<div class="tl-now" id="tlNow"><span>Now</span></div>`; }
     const t = new Date(a.airingAt * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    const inList = Store.isInWatchlist(m.id);
+    const status = isMine(m.id) ? Store.status(m.id) : null;
     return `${marker}<div class="tl-row${aired ? ' aired' : ''}">
       <time class="tl-time" datetime="${new Date(a.airingAt * 1000).toISOString()}">${t}</time>
-      <div class="tl-card${inList ? ' mine' : ''}">
+      <div class="tl-card${status ? ' mine' : ''}">
         <a class="tl-cover" href="#/anime/${m.id}">${img(m.coverImage?.large, '')}</a>
         <div class="tl-info">
           <a class="tl-title" href="#/anime/${m.id}">${esc(getTitle(m))}</a>
-          <div class="tl-meta"><span>Episode ${a.episode}${m.episodes ? ` of ${m.episodes}` : ''}</span><span>${formatLabel(m.format)}</span>${inList ? `<span class="tl-mine">${icon('bookmark')}In watchlist</span>` : ''}</div>
+          <div class="tl-meta"><span>Episode ${a.episode}${m.episodes ? ` of ${m.episodes}` : ''}</span><span>${formatLabel(m.format)}</span>${status ? `<span class="tl-mine">${icon(STATUS_INFO[status][1])}${STATUS_INFO[status][0]}</span>` : ''}</div>
         </div>
         <div class="tl-act">${aired
           ? `<button class="btn btn-line sm" data-play="${m.id}" data-ep="${a.episode}">${icon('play_arrow')}<span>Watch</span></button>`
-          : `<span class="tl-in">in ${formatTime(a.airingAt - now)}</span>`}</div>
+          : `<span class="tl-in" data-until="${a.airingAt}" data-pre="in ">in ${countdown(a.airingAt - now)}</span>`}</div>
       </div></div>`;
   }).join('');
-  document.getElementById('tlNow')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  if (!mine) document.getElementById('tlNow')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+}
+
+// My schedule: the next episode to air, counting down, then the rest in order.
+function nextUpHTML(list) {
+  const when = m => new Date(m.nextAiringEpisode.airingAt * 1000).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const [first, ...rest] = list;
+  return `
+    <section class="next-up" aria-label="Next episode">
+      <a class="nu-cover" href="#/anime/${first.id}" tabindex="-1" aria-hidden="true">${img(first.coverImage?.large, '')}</a>
+      <div class="nu-info">
+        <h2>Next up</h2>
+        <a class="nu-title" href="#/anime/${first.id}">${esc(getTitle(first))}</a>
+        <span class="muted">Episode ${first.nextAiringEpisode.episode}, ${esc(when(first))}</span>
+      </div>
+      <time class="nu-count" role="timer" data-until="${first.nextAiringEpisode.airingAt}"></time>
+    </section>
+    ${rest.length ? `<ul class="nu-list">${rest.slice(0, 5).map(m => `<li><a href="#/anime/${m.id}">${esc(getTitle(m))}</a><span class="muted">EP ${m.nextAiringEpisode.episode}, ${esc(when(m))}</span><span class="nu-in" data-until="${m.nextAiringEpisode.airingAt}"></span></li>`).join('')}</ul>` : ''}`;
 }
 
 /* ---------------- LIBRARY ---------------- */
 
 async function renderLibrary({ tab }, query, tok) {
-  const TABS = [['continue', 'Continue watching'], ['watchlist', 'Watchlist'], ['history', 'History']];
+  const TABS = [['continue', 'Continue watching'], ['watchlist', 'My shows'], ['history', 'History']];
   if (!TABS.some(([k]) => k === tab)) tab = 'continue';
   beginPage(`<div class="wrap">${pageHead('Library', 'Saved in this browser.')}
     ${tabsHTML(TABS, tab, k => `#/library/${k}`)}<div id="lib">${tab === 'history' ? '' : skeletonGrid(12)}</div></div>`);
   moveInk(app);
   const box = app.querySelector('#lib');
 
-  async function media(ids) {
-    const out = [];
-    for (let i = 0; i < ids.length; i += 50) {
-      const chunk = ids.slice(i, i + 50);
-      const res = await Store.cached(`lib:${chunk.join(',')}`, () => AL.personal(chunk, 0));
-      out.push(...res.list);
-    }
-    return out;
-  }
-
   try {
     if (tab === 'continue') {
       const ids = Object.keys(Store.progress).map(Number);
       if (!ids.length) { box.innerHTML = emptyHTML('play_circle', 'Nothing in progress', 'Episodes you start show up here so you can pick up where you left off.', `<a class="btn btn-accent" href="#/discover/trending">Find something to watch</a>`); return; }
-      const list = await media(ids);
+      const list = await Track.media(ids);
       if (!router.live(tok)) return;
       const byId = Object.fromEntries(list.map(m => [m.id, m]));
       const draw = () => {
@@ -509,20 +553,42 @@ async function renderLibrary({ tab }, query, tok) {
       draw();
       Page.onWatchChange = draw;
     } else if (tab === 'watchlist') {
-      const ids = [...Store.watchlist].reverse();
-      if (!ids.length) { box.innerHTML = emptyHTML('bookmark_add', 'Your watchlist is empty', 'Save shows from their page to find them here later.', `<a class="btn btn-accent" href="#/browse">Browse anime</a>`); return; }
-      const list = await media(ids);
+      const mine = () => Object.entries(Store.statuses).filter(([id]) => Store.status(id)).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).map(([id]) => Number(id));
+      const none = () => { box.innerHTML = emptyHTML('bookmark_add', 'No shows yet', 'Add shows from their page, or start watching one, and they\'ll be here.', `<a class="btn btn-accent" href="#/browse">Browse anime</a>`); };
+      const ids = mine();
+      if (!ids.length) { none(); return; }
+      const list = await Track.media(ids);
       if (!router.live(tok)) return;
       const byId = Object.fromEntries(list.map(m => [m.id, m]));
       const sort = query.sort || 'added';
-      const sorted = ids.map(id => byId[id]).filter(Boolean);
-      if (sort === 'title') sorted.sort((a, b) => getTitle(a).localeCompare(getTitle(b)));
-      if (sort === 'score') sorted.sort((a, b) => (b.averageScore || 0) - (a.averageScore || 0));
-      if (sort === 'airing') sorted.sort((a, b) => (a.nextAiringEpisode?.airingAt || Infinity) - (b.nextAiringEpisode?.airingAt || Infinity));
-      box.innerHTML = `<div class="lib-bar"><span>${sorted.length} ${sorted.length === 1 ? 'title' : 'titles'}</span>
-        <label class="field inline"><span>Sort</span><select id="wlSort">${[['added', 'Recently added'], ['title', 'Title A–Z'], ['score', 'Highest score'], ['airing', 'Airing next']].map(([v, l]) => `<option value="${v}"${v === sort ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
-        ${gridHTML(sorted)}`;
-      box.querySelector('#wlSort').addEventListener('change', e => router.go(`/library/watchlist?sort=${e.target.value}`));
+      const only = STATUSES_ORDER.includes(query.status) ? query.status : '';
+      const link = (st, so) => { const q = new URLSearchParams({ ...(st && { status: st }), ...(so !== 'added' && { sort: so }) }).toString(); return `/library/watchlist${q ? '?' + q : ''}`; };
+      const unseen = m => Store.unseen(m.id, releasedEpisodes(m)).count;
+      const draw = () => {
+        const all = mine().map(id => byId[id]).filter(Boolean);
+        if (!all.length) { none(); return; }
+        const counts = {};
+        all.forEach(m => { const s = Store.status(m.id); counts[s] = (counts[s] || 0) + 1; });
+        const fresh = new Map(Track.news().map(n => [n.m.id, n.count]));
+        const sorted = only ? all.filter(m => Store.status(m.id) === only) : all;
+        if (sort === 'title') sorted.sort((a, b) => getTitle(a).localeCompare(getTitle(b)));
+        if (sort === 'score') sorted.sort((a, b) => (b.averageScore || 0) - (a.averageScore || 0));
+        if (sort === 'airing') sorted.sort((a, b) => (a.nextAiringEpisode?.airingAt || Infinity) - (b.nextAiringEpisode?.airingAt || Infinity));
+        if (sort === 'new') { const order = [...fresh.keys()], at = m => (fresh.has(m.id) ? order.indexOf(m.id) : Infinity); sorted.sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b))); }
+        const note = m => {
+          const s = Store.status(m.id), n = s === 'completed' || fresh.has(m.id) ? 0 : unseen(m);
+          return [only ? '' : STATUS_INFO[s][0], n ? `${n} unseen` : ''].filter(Boolean).join(', ');
+        };
+        box.innerHTML = `<nav class="lib-filter" aria-label="Filter by status">
+            ${[['', 'All', all.length], ...STATUSES_ORDER.map(s => [s, STATUS_INFO[s][0], counts[s] || 0])].map(([s, l, n]) => `<a class="chip${s === only ? ' is-on' : ''}" href="#${link(s, sort)}" ${s === only ? 'aria-current="true"' : ''}>${l}<b>${n}</b></a>`).join('')}</nav>
+          <div class="lib-bar"><span>${sorted.length} ${sorted.length === 1 ? 'title' : 'titles'}</span>
+          <label class="field inline"><span>Sort</span><select id="wlSort">${[['added', 'Latest change'], ['new', 'New episodes'], ['title', 'Title A–Z'], ['score', 'Highest score'], ['airing', 'Airing next']].map(([v, l]) => `<option value="${v}"${v === sort ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
+          ${sorted.length ? `<div class="grid">${sorted.map(m => cardHTML(m, { newCount: fresh.get(m.id), note: note(m) })).join('')}</div>`
+            : emptyHTML(STATUS_INFO[only][1], `Nothing marked ${STATUS_INFO[only][0]}`, 'Set a status from any show\'s page.')}`;
+        box.querySelector('#wlSort').addEventListener('change', e => router.go(link(only, e.target.value)));
+      };
+      draw();
+      Page.onWatchChange = draw;
     } else {
       const entries = Object.entries(Store.progress).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
       if (!entries.length) { box.innerHTML = emptyHTML('history', 'No watch history', 'Episodes you watch are recorded here, on this device only.'); return; }
@@ -533,14 +599,14 @@ async function renderLibrary({ tab }, query, tok) {
         toast('Watch history cleared');
         router.resolve();
       });
-      const list = await media(entries.map(([id]) => Number(id)));
+      const list = await Track.media(entries.map(([id]) => Number(id)));
       if (!router.live(tok)) return;
       const byId = Object.fromEntries(list.map(m => [m.id, m]));
       const hist = box.querySelector('#hist');
       hist.innerHTML = entries.map(([id, e]) => {
         const m = byId[id];
         if (!m) return '';
-        const done = Object.values(e.eps || {}).filter(p => p.d > 0 && p.t / p.d >= 0.9).length;
+        const done = Store.seenCount(id);
         return `<div class="hist-row">
           <a class="hist-cover" href="#/anime/${m.id}">${img(m.coverImage?.large, '')}</a>
           <div class="hist-info"><a href="#/anime/${m.id}" class="hist-title">${esc(getTitle(m))}</a>
@@ -578,6 +644,10 @@ async function renderDetail({ id }, query, tok) {
     return;
   }
   if (!router.live(tok)) return;
+  if (m) {
+    if (!m.nextAiringEpisode && !m.lastAired) m.lastAired = Track.known(id)?.lastAired;
+    if (Store.status(id)) Store.resolveStatus(id, m);
+  }
   if (!m) { beginPage(`<div class="wrap" style="padding-top:120px">${emptyHTML('search_off', 'Anime not found', 'This link may be wrong or the entry was removed from AniList.', '<a class="btn btn-line" href="#/">Go home</a>')}</div>`); return; }
 
   const title = getTitle(m);
@@ -634,15 +704,20 @@ async function renderDetail({ id }, query, tok) {
     let playEp = 1, label = 'Watch now';
     if (e?.ep) {
       const f = Store.epFraction(id, e.ep) || 0;
-      if (f < 0.9) { playEp = e.ep; label = `Continue EP ${e.ep}`; }
+      if (f < FINISHED_AT) { playEp = e.ep; label = `Continue EP ${e.ep}`; }
       else if (!released || e.ep + 1 <= released) { playEp = e.ep + 1; label = `Watch EP ${e.ep + 1}`; }
       else { playEp = 1; label = 'Watch again'; }
     }
     app.querySelector('#dActions').innerHTML = `
       ${released > 0 || m.status === 'FINISHED' ? `<button class="btn btn-accent lg" onclick="launchPlayer(${id}, ${playEp})">${icon('play_arrow')}<span>${label}</span></button>`
         : `<button class="btn btn-line lg" disabled>${icon('schedule')}<span>Not aired yet</span></button>`}
-      ${wlButtonHTML(id, 'btn btn-line lg')}`;
+      ${statusControlHTML(id)}`;
   }
+
+  app.querySelector('#dActions').addEventListener('click', e => {
+    const b = e.target.closest('[data-status]');
+    if (b) openStatusMenu(b, id);
+  });
 
   function drawPanel() {
     const panel = app.querySelector('#dPanel');
@@ -702,7 +777,10 @@ async function renderDetail({ id }, query, tok) {
       <p class="muted small">Based on the sources found for episode 1.</p>` : `<p class="muted">No sources found for episode 1 right now.</p>`}`;
   }
 
+  let redrawEps = null; // redraws the visible episodes in place, keeping the range, search and scroll
+
   async function drawEpisodes(panel) {
+    redrawEps = null;
     panel.innerHTML = `<div class="ep-tools"><span id="epCount" class="muted"></span><div class="ep-ranges" id="epRanges"></div>
       <label class="input-ic sm">${icon('search')}<input id="epFind" type="search" placeholder="Episode number or title" aria-label="Find episode"></label></div>
       <div class="eps" id="eps">${Array(8).fill('<div class="ep skel" style="height:86px"></div>').join('')}</div>`;
@@ -714,7 +792,6 @@ async function renderDetail({ id }, query, tok) {
     const lastEp = Store.lastEpisode(id);
     if (lastEp) range = Math.floor((lastEp - 1) / 100);
     const ranges = Math.ceil(list.length / 100);
-    panel.querySelector('#epCount').textContent = `${list.length} episodes`;
     const rbox = panel.querySelector('#epRanges');
     rbox.innerHTML = ranges > 1 ? Array.from({ length: ranges }, (_, i) => `<button class="chip${i === range ? ' is-on' : ''}" data-r="${i}">${i * 100 + 1}–${Math.min(list.length, (i + 1) * 100)}</button>`).join('') : '';
     rbox.onclick = e => { const b = e.target.closest('[data-r]'); if (!b) return; range = +b.dataset.r; rbox.querySelectorAll('.chip').forEach(c => c.classList.toggle('is-on', c === b)); draw(); };
@@ -724,9 +801,35 @@ async function renderDetail({ id }, query, tok) {
       const q = find.value.trim().toLowerCase();
       const shown = q ? list.filter(e => String(e.n) === q || String(e.n).startsWith(q) || e.title.toLowerCase().includes(q)).slice(0, 200) : list.slice(range * 100, range * 100 + 100);
       rbox.hidden = !!q;
+      const seen = Math.min(list.length, Store.seenCount(id));
+      panel.querySelector('#epCount').textContent = `${list.length} episodes${seen ? `, ${seen} watched` : ''}`;
       panel.querySelector('#eps').innerHTML = shown.length ? shown.map(epRowHTML).join('') : emptyHTML('search_off', 'No episode matches', '');
     }
+    panel.querySelector('#eps').onclick = e => {
+      const b = e.target.closest('[data-mark]');
+      if (b) openMarkMenu(b, Number(b.dataset.mark));
+    };
+    redrawEps = draw;
     draw();
+  }
+
+  function openMarkMenu(btn, n) {
+    const seen = Store.isSeen(id, n);
+    let before = 0;
+    for (let i = 1; i < n; i++) if (Store.isSeen(id, i)) before++;
+    const run = n > 1 ? `Mark episodes 1 to ${n} as` : '';
+    Menu.open(btn, `Episode ${n}`, [
+      seen ? { v: 'off', label: 'Mark as unwatched', icon: 'remove_done' } : { v: 'on', label: 'Mark as watched', icon: 'check' },
+      run && !(seen && before === n - 1) ? { v: 'allOn', label: `${run} watched`, icon: 'done_all' } : null,
+      run && before ? { v: 'allOff', label: `${run} unwatched`, icon: 'remove_done' } : null
+    ].filter(Boolean), v => {
+      if (v === 'allOff' && !confirm(`Mark episodes 1 to ${n} as unwatched? Your place in them will be lost.`)) return;
+      Store.markEpisodes(id, v.startsWith('all') ? 1 : n, n, v === 'on' || v === 'allOn');
+      drawActions();
+      redrawEps?.();
+      app.querySelector(`[data-mark="${n}"]`)?.focus({ preventScroll: true });
+      toast(`${v.startsWith('all') ? `Episodes 1 to ${n}` : `Episode ${n}`} marked ${v === 'on' || v === 'allOn' ? 'watched' : 'unwatched'}`);
+    });
   }
 
   function episodeRows() {
@@ -744,21 +847,26 @@ async function renderDetail({ id }, query, tok) {
 
   function epRowHTML(e) {
     const f = Store.epFraction(id, e.n);
-    const done = f != null && f >= 0.9;
+    const done = Store.isSeen(id, e.n);
     const cur = Store.lastEpisode(id) === e.n;
     const when = e.upcoming && m.nextAiringEpisode?.episode === e.n ? `Airs in ${formatTime(m.nextAiringEpisode.timeUntilAiring)}`
       : e.air ? new Date(e.air).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
-    return `<button class="ep${done ? ' done' : ''}${cur ? ' cur' : ''}${e.upcoming ? ' soon' : ''}" ${e.upcoming ? 'disabled' : `data-play="${id}" data-ep="${e.n}"`}>
+    return `<div class="ep-row"><button class="ep${done ? ' done' : ''}${cur ? ' cur' : ''}${e.upcoming ? ' soon' : ''}" ${e.upcoming ? 'disabled' : `data-play="${id}" data-ep="${e.n}"`}>
       <span class="ep-thumb">${e.thumb ? img(e.thumb, '') : `<b>${e.n}</b>`}${f != null && !done ? `<i class="ep-bar"><b style="width:${Math.round(f * 100)}%"></b></i>` : ''}${done ? `<span class="ep-done">${icon('check')}</span>` : ''}</span>
       <span class="ep-info"><span class="ep-n">Episode ${e.n}${e.filler ? '<em>Filler</em>' : ''}${e.recap ? '<em>Recap</em>' : ''}</span>
         <span class="ep-title">${esc(e.title)}</span><span class="ep-when">${esc(when)}</span></span>
-    </button>`;
+    </button>${e.upcoming ? '' : `<button class="icon-btn sm ep-more" data-mark="${e.n}" aria-haspopup="menu" aria-expanded="false" aria-label="Episode ${e.n}, ${done ? 'watched' : 'not watched'}. Change" title="Mark watched or unwatched">${icon('more_vert')}</button>`}</div>`;
   }
 
   drawActions();
   drawPanel();
   if (tab !== 'episodes') loadEps().catch(() => {});
   Page.onWatchChange = () => { drawActions(); if (tab === 'episodes') drawPanel(); };
+  Page.onShows = () => {
+    const had = document.activeElement?.closest?.('#dActions');
+    drawActions();
+    if (had) app.querySelector('#dActions [data-status]')?.focus({ preventScroll: true });
+  };
 }
 
 /* ---------------- TAB INK ---------------- */
