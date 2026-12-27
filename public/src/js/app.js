@@ -22,7 +22,7 @@ applyAccent();
 
 /* ---------- navigation ---------- */
 function navKey(path) {
-  if (path === '/') return 'home';
+  if (path === '/' || path.startsWith('/for-you')) return 'home';
   return ['discover', 'browse', 'genres', 'schedule', 'library'].find(k => path === '/' + k || path.startsWith('/' + k + '/')) || '';
 }
 
@@ -813,6 +813,8 @@ if ('serviceWorker' in navigator) {
 
 /* ---------- routes ---------- */
 router.on('/', renderHome);
+router.on('/for-you', renderForYou);
+router.on('/for-you/:tab', renderForYou);
 router.on('/discover', (p, q, t) => renderDiscover({ tab: 'trending' }, q, t));
 router.on('/discover/:tab', renderDiscover);
 router.on('/browse', renderBrowse);

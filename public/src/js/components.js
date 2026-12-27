@@ -56,6 +56,7 @@ function cardHTML(m, opts = {}) {
       <div class="card-title" title="${esc(title)}">${esc(title)}</div>
       <div class="card-meta">${meta.map(x => `<span>${esc(x)}</span>`).join('')}</div>
       ${opts.note ? `<div class="card-note">${esc(opts.note)}</div>` : ''}
+      ${opts.why ? `<div class="card-why" title="${esc(opts.why)}">${esc(opts.why)}</div>` : ''}
     </a>`;
 }
 
@@ -257,6 +258,20 @@ const Menu = (() => {
   }
   return { open, close: () => close?.(false) };
 })();
+
+/* ---------- suggestions ---------- */
+function recHTML({ m, why }, height = 0) {
+  const title = getTitle(m), off = Store.notInterested[m.id];
+  return `<div class="rec" data-rec="${m.id}" data-title="${esc(title)}"${height ? ` style="min-height:${height}px"` : ''}>${off ? recOffHTML(title) : `${cardHTML(m, { why })}<div class="rec-act">${recPlanHTML(m.id, title)}
+      <button class="icon-btn" data-recoff aria-label="Not interested in ${esc(title)}" title="Not interested">${icon('visibility_off')}</button></div>`}</div>`;
+}
+
+function recPlanHTML(id, title) {
+  const s = Store.status(id);
+  return `<button class="btn btn-line sm${s ? ' on' : ''}" data-recplan aria-pressed="${!!s}" aria-label="${s ? `${esc(title)} is in My shows. Remove it` : `Add ${esc(title)} to Planned`}" title="${s ? 'Remove from My shows' : 'Add to Planned'}">${icon(s ? 'bookmark_added' : 'bookmark_add')}<span>${s ? STATUS_INFO[s][0] : 'Plan'}</span></button>`;
+}
+
+const recOffHTML = title => `<div class="rec-off">${icon('visibility_off')}<p><b>${esc(title)}</b> won't be suggested again.</p><button class="btn btn-line sm" data-recundo aria-label="Undo. Suggest ${esc(title)} again">${icon('undo')}<span>Undo</span></button></div>`;
 
 /* ---------- new episodes ---------- */
 function newCardHTML({ m, count, next }) {

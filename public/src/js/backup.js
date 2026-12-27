@@ -7,7 +7,7 @@ const Backup = (() => {
   const JOURNAL = 'kv_import_undo';
   const MAX = { shows: 10000, eps: 5000, ep: 20000 };
   // section name in the file -> localStorage key
-  const KEYS = { watchlist: 'kv_watchlist', status: 'kv_status', progress: 'kv_progress', player: 'kv_player', settings: 'kv_settings', searches: 'kv_searches' };
+  const KEYS = { watchlist: 'kv_watchlist', status: 'kv_status', progress: 'kv_progress', player: 'kv_player', settings: 'kv_settings', searches: 'kv_searches', notInterested: 'kv_notinterested' };
 
   const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -101,12 +101,20 @@ const Backup = (() => {
       if (!Array.isArray(raw)) throw new Error('searches');
       const good = raw.filter(v => typeof v === 'string').map(v => v.trim()).filter(v => v.length >= 2 && v.length <= 200);
       return { value: [...new Set(good)].slice(0, 10), skipped: 0 };
+    },
+
+    // Files from before this existed don't have it, and versions from before it skip it.
+    notInterested(raw) {
+      if (!isObj(raw)) throw new Error('notInterested');
+      const good = Object.entries(raw).filter(([k, r]) => idOf(k) && isObj(r)).map(([k, r]) => [idOf(k), { at: when(r.at), t: typeof r.t === 'string' ? r.t.trim().slice(0, 200) : '' }]);
+      const kept = good.sort((a, b) => b[1].at - a[1].at).slice(0, MAX_NOT_INTERESTED);
+      return { value: Object.fromEntries(kept), skipped: Object.keys(raw).length - kept.length };
     }
   };
 
   // Current data, passed through the same checks an import gets.
   function current() {
-    const src = { watchlist: Store.watchlist, status: Store.statuses, progress: Store.progress, player: Store.prefs, settings: Store.settings, searches: Store.searches };
+    const src = { watchlist: Store.watchlist, status: Store.statuses, progress: Store.progress, player: Store.prefs, settings: Store.settings, searches: Store.searches, notInterested: Store.notInterested };
     const out = {};
     for (const k of Object.keys(KEYS)) out[k] = clean[k](src[k]).value;
     return out;
@@ -193,7 +201,8 @@ const Backup = (() => {
     for (const [id, e] of Object.entries(inc.progress || {})) progress[id] = progress[id] ? mergeEntry(progress[id], e) : e;
     const searches = [...cur.searches];
     (inc.searches || []).forEach(q => { if (!searches.some(x => x.toLowerCase() === q.toLowerCase())) searches.push(q); });
-    return { ...cur, status, progress, watchlist: [...new Set([...cur.watchlist, ...(inc.watchlist || [])])], searches: searches.slice(0, 10) };
+    const notInterested = clean.notInterested({ ...inc.notInterested, ...cur.notInterested }).value;
+    return { ...cur, status, progress, watchlist: [...new Set([...cur.watchlist, ...(inc.watchlist || [])])], searches: searches.slice(0, 10), notInterested };
   }
 
   const snapshot = () => Object.fromEntries(Object.values(KEYS).map(k => [k, localStorage.getItem(k)]));

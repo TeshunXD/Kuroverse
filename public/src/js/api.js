@@ -167,19 +167,30 @@ const AL = {
     return Object.values(await this.query(`query { ${pages.join('\n')} }`, {}, opts)).flatMap(p => p?.media || []);
   },
 
-  // Media for the user's own lists plus recommendations from one title.
-  async personal(ids, recFrom) {
-    const f = this.cardFields;
-    const data = await this.query(`
-      query ($ids: [Int], $rec: Int, $hasRec: Boolean!) {
-        list: Page(perPage: 50) { media(id_in: $ids, type: ANIME) { ${f} } }
-        rec: Media(id: $rec) @include(if: $hasRec) {
-          id title { romaji english }
-          recommendations(sort: RATING_DESC, perPage: 20) { nodes { mediaRecommendation { ${f} } } }
-        }
-      }`, { ids: ids.length ? ids : [0], rec: recFrom || 0, hasRec: !!recFrom });
-    const recs = (data.rec?.recommendations?.nodes || []).map(n => n.mediaRecommendation).filter(m => m && !m.isAdult);
-    return { list: data.list.media, rec: data.rec ? { source: data.rec, media: recs } : null };
+  // Media for the user's own lists.
+  async personal(ids) {
+    const data = await this.query(`query ($ids: [Int]) { list: Page(perPage: 50) { media(id_in: $ids, type: ANIME) { ${this.cardFields} } } }`, { ids });
+    return { list: data.list.media };
+  },
+
+  // For recs.js: what it needs to know about some titles, up to 100 of each kind, in one request.
+  //   sources: ids of the user's shows, with what the community recommends for them
+  //   titles:  ids of shows that might be suggested
+  //   lists:   what to look for besides, each { genre } or { tag } or {} for anything, with a sort
+  // AniList counts every Page here towards its limit as if it were a request of its own.
+  async recData({ sources = [], titles = [], lists = [] }, opts) {
+    const f = `id type isAdult title { romaji english native } coverImage { extraLarge color } format status episodes duration seasonYear averageScore genres
+      startDate { year month day } tags { name rank isAdult isGeneralSpoiler isMediaSpoiler } studios(isMain: true) { nodes { name } }
+      relations { edges { relationType(version: 2) node { id type format status startDate { year month day } } } }`;
+    const recs = 'recommendations(sort: RATING_DESC, perPage: 25) { nodes { rating mediaRecommendation { id type isAdult } } }';
+    const parts = [];
+    const byId = (name, ids, fields) => { for (let i = 0; i < ids.length; i += 50) parts.push(`${name}${i}: Page(perPage: 50) { media(id_in: [${ids.slice(i, i + 50).map(Number)}], type: ANIME) { ${fields} } }`); };
+    byId('s', sources, `${f} ${recs}`);
+    byId('t', titles, f);
+    lists.forEach((l, i) => parts.push(`l${i}: Page(perPage: ${l.size}) { media(${l.genre ? `genre: ${JSON.stringify(l.genre)}, ` : l.tag ? `tag: ${JSON.stringify(l.tag)}, ` : ''}sort: ${l.sort}, popularity_greater: 5000, status_not: NOT_YET_RELEASED, type: ANIME, isAdult: false) { ${f} } }`));
+    const data = await this.query(`query { ${parts.join('\n')} }`, {}, opts);
+    const all = Object.entries(data).map(([k, v]) => [k, v?.media || []]);
+    return { media: all.flatMap(([, v]) => v), lists: lists.map((_, i) => (data[`l${i}`]?.media || []).map(m => m.id)) };
   },
 
   async browse(opts = {}, page = 1, perPage = 30) {

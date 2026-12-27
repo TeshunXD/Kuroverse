@@ -110,15 +110,12 @@ async function renderHome(params, query, tok) {
 
   const continueIds = () => continueEntries().map(([id]) => Number(id)).slice(0, 30);
   const progressIds = continueIds();
-  const recFrom = progressIds[0] || Store.watchlist[Store.watchlist.length - 1] || 0;
 
   let home, personal = null;
   try {
     [home, personal] = await Promise.all([
       Store.cached('home', () => AL.home()),
-      progressIds.length || recFrom
-        ? Store.cached(`personal:${progressIds.join(',')}:${recFrom}`, () => AL.personal(progressIds, recFrom)).catch(() => null)
-        : null
+      progressIds.length ? Store.cached(`personal:${progressIds.join(',')}`, () => AL.personal(progressIds)).catch(() => null) : null
     ]);
   } catch (err) {
     if (router.live(tok)) beginPage(`<div class="wrap">${errorHTML(err)}</div>`);
@@ -131,10 +128,12 @@ async function renderHome(params, query, tok) {
   const rows = [];
   rows.push(`<div id="cwSlot"></div><div id="newSlot"></div>`);
   if (home.recent.length) rows.push(rowHTML({ title: 'Newly released', sub: 'Episodes that aired this week', more: '#/schedule', items: home.recent.map(a => cardHTML(a.media, { epBadge: a.episode, note: timeAgo(a.airingAt * 1000) })).join('') }));
+  rows.push(`<div id="pickSlot"></div>`);
   rows.push(rowHTML({ title: 'Trending now', more: '#/discover/trending', items: home.trending.map(m => cardHTML(m)).join('') }));
   if (home.season.length) rows.push(rowHTML({ title: `This season`, sub: esc(home.labels.season), more: `#/browse?season=${getCurrentSeason()}&year=${new Date().getFullYear()}`, items: home.season.map(m => cardHTML(m)).join('') }));
-  if (personal?.rec?.media.length) rows.push(rowHTML({ title: `Because you watched ${getTitle(personal.rec.source)}`, more: `#/anime/${personal.rec.source.id}?tab=more`, items: personal.rec.media.map(m => cardHTML(m)).join('') }));
+  rows.push(`<div id="likeSlot0"></div>`);
   if (home.top.length) rows.push(rowHTML({ title: `Top rated of ${home.labels.year}`, more: `#/browse?year=${home.labels.year}&sort=SCORE_DESC`, items: home.top.map(m => cardHTML(m)).join('') }));
+  rows.push(`<div id="likeSlot1"></div>`);
   if (home.next.length) rows.push(rowHTML({ title: 'Next season', sub: esc(home.labels.next), more: '#/discover/upcoming', items: home.next.map(m => cardHTML(m)).join('') }));
   rows.push(rowHTML({ title: 'All-time popular', more: '#/discover/popular', items: home.popular.map(m => cardHTML(m)).join('') }));
   rows.push(`<section class="row"><header class="row-head"><div><h2>Genres</h2></div><a class="row-more" href="#/genres">View all</a></header>
@@ -161,9 +160,25 @@ async function renderHome(params, query, tok) {
     const list = Track.news().slice(0, 30);
     fill('newSlot', list.length ? rowHTML({ title: 'New episodes', sub: 'Released episodes you haven\'t watched yet', more: '#/library/watchlist?sort=new', items: list.map(newCardHTML).join('') }) : '');
   };
+  // Suggestions come last: they're worked out once everything above has loaded, and their rows appear when
+  // they're ready. If that fails, Home simply doesn't have them.
+  const drawRecs = plan => {
+    const picks = plan ? Recs.home(plan) : [], like = plan ? Recs.rows(plan) : [];
+    fill('pickSlot', picks.length >= 6 ? rowHTML({ title: 'Picked for you', more: '#/for-you', items: picks.map(p => cardHTML(p.m, { why: p.why })).join('') }) : '');
+    [0, 1].forEach(i => fill(`likeSlot${i}`, like[i] ? rowHTML({
+      title: like[i].title, sub: 'What people who liked it recommend', more: picks.length >= 6 ? `#/anime/${like[i].id}?tab=more` : '#/for-you', items: like[i].items.map(m => cardHTML(m)).join('')
+    }) : ''));
+  };
+  const loadRecs = async () => {
+    const plan = await Recs.get({ background: true });
+    if (router.live(tok)) drawRecs(plan);
+  };
   drawContinue();
   drawNew();
-  Page.onShows = () => { drawContinue(); drawNew(); };
+  if (Recs.current()) drawRecs(Recs.current());
+  else if (Recs.hasTaste()) fill('pickSlot', skeletonRow('Picked for you'));
+  loadRecs();
+  Page.onShows = () => { drawContinue(); drawNew(); loadRecs(); };
   Page.onWatchChange = () => {
     // New titles need fresh media; the rest redraw from what we have.
     if (continueIds().some(id => !byId[id])) router.resolve(); else drawContinue();
@@ -307,6 +322,81 @@ function initRows(scope) {
     next.addEventListener('click', () => t.scrollBy({ left: t.clientWidth * 0.85, behavior: 'smooth' }));
     t.addEventListener('scroll', sync, { passive: true });
     requestAnimationFrame(sync);
+  });
+}
+
+/* ---------------- FOR YOU ---------------- */
+
+async function renderForYou({ tab = '' }, query, tok) {
+  const hidden = () => Object.entries(Store.notInterested).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+  if (tab && tab !== 'hidden') { renderNotFound(); return; }
+  beginPage(`<div class="wrap">
+    ${pageHead('For you', 'Based on what you finish, keep watching and drop. Worked out in this browser.')}
+    ${tabsHTML([['', 'Suggestions'], ['hidden', 'Not interested']], tab, k => `#/for-you${k ? '/' + k : ''}`)}
+    <div id="recBox">${tab ? '' : skeletonGrid(12)}</div></div>`);
+  moveInk(app);
+  const box = app.querySelector('#recBox');
+
+  if (tab) {
+    let shown = '';
+    const draw = () => {
+      const list = hidden(), now = list.map(x => x[0]).join();
+      if (now === shown && box.innerHTML) return; // nothing changed here; keep the focus where it is
+      shown = now;
+      box.innerHTML = list.length ? `<div class="lib-bar"><span>${list.length} ${list.length === 1 ? 'title' : 'titles'} you won't be shown again. This list stays on this device.</span></div>
+        <div class="hist">${list.map(([id, x]) => { const t = x.t || `Title ${id}`; return `<div class="hist-row">
+          <div class="hist-info"><a href="#/anime/${Number(id)}" class="hist-title">${esc(t)}</a>${x.at ? `<span class="muted">Turned down ${timeAgo(x.at)}</span>` : ''}</div>
+          <button class="btn btn-line sm" data-reclift="${Number(id)}" aria-label="Suggest ${esc(t)} again">${icon('undo')}<span>Suggest again</span></button></div>`; }).join('')}</div>`
+        : emptyHTML('visibility_off', 'Nothing here', 'Titles you mark as not interested are listed here, so you can change your mind.', '<a class="btn btn-line" href="#/for-you">See suggestions</a>');
+    };
+    draw();
+    box.addEventListener('click', e => {
+      const b = e.target.closest('[data-reclift]');
+      if (!b) return;
+      const i = [...box.querySelectorAll('[data-reclift]')].indexOf(b);
+      Store.clearNotInterested(b.dataset.reclift);
+      Recs.allow(b.dataset.reclift);
+      toast('It can be suggested again');
+      draw();
+      const left = box.querySelectorAll('[data-reclift]');
+      (left[Math.min(i, left.length - 1)] || box.querySelector('.btn'))?.focus();
+    });
+    Page.onShows = draw;
+    return;
+  }
+
+  let plan;
+  try { plan = await Recs.get(); }
+  catch (err) { if (router.live(tok)) box.innerHTML = errorHTML(err); return; }
+  if (!router.live(tok)) return;
+  const all = Recs.live(plan), own = all.filter(p => !p.popular), popular = all.filter(p => p.popular);
+  const grid = list => `<div class="grid">${list.map(p => recHTML(p)).join('')}</div>`;
+  box.innerHTML = !all.length ? emptyHTML('done_all', 'Nothing new to suggest', 'Everything that matches your taste is already in your shows, or marked as not interested.', '<a class="btn btn-line" href="#/browse">Browse everything</a>')
+    : own.length ? grid(own) + (popular.length ? `<section class="row rec-more"><header class="row-head"><div><h2>Popular places to start</h2><p class="row-sub">Suggestions get better as you finish more shows</p></div></header>${grid(popular)}</section>` : '')
+    : `<div class="rec-new"><p>There isn't enough to go on yet. Finish a show, or bring your list from another site, and suggestions for you appear here. Until then, these are popular places to start.</p>${importButton}</div>${grid(popular)}`;
+
+  // Cards stay where they are after a click, so nothing moves and it can be undone on the spot.
+  const redraw = (rec, focus) => {
+    const x = all.find(p => p.m.id === Number(rec.dataset.rec));
+    rec.outerHTML = recHTML(x, rec.getBoundingClientRect().height);
+    if (focus) box.querySelector(`[data-rec="${x.m.id}"] ${focus}`)?.focus({ preventScroll: true });
+  };
+  box.addEventListener('click', e => {
+    const b = e.target.closest('[data-recplan], [data-recoff], [data-recundo]');
+    if (!b) return;
+    const rec = b.closest('.rec'), id = Number(rec.dataset.rec), title = rec.dataset.title;
+    if (b.dataset.recplan !== undefined) {
+      toast(Store.toggleShow(id) ? 'Added to Planned' : 'Removed from My shows');
+      b.outerHTML = recPlanHTML(id, title);
+      rec.querySelector('[data-recplan]').focus({ preventScroll: true });
+    }
+    else if (b.dataset.recoff !== undefined) { Store.setNotInterested(id, title); redraw(rec, '[data-recundo]'); }
+    else { Store.clearNotInterested(id); redraw(rec, '[data-recoff]'); }
+  });
+  // Another tab or device changed something: only the cards it touched are redrawn.
+  Page.onShows = () => box.querySelectorAll('.rec').forEach(rec => {
+    const id = Number(rec.dataset.rec), on = rec.querySelector('[data-recplan]'), had = rec.contains(document.activeElement);
+    if (!on !== !!Store.notInterested[id] || (on && on.getAttribute('aria-pressed') !== String(!!Store.status(id)))) redraw(rec, had ? 'button' : '');
   });
 }
 

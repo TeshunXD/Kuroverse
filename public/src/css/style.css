@@ -332,12 +332,30 @@ a.chip:hover, button.chip:hover { border-color: var(--border-hover); color: var(
 }
 .card-meta { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 4px; font-size: 11.5px; color: var(--text-2); }
 .card-note { font-size: 11px; color: var(--text-3); margin-top: 2px; }
+.card-why {
+  font-size: 11.5px; line-height: 1.45; color: var(--text-1); margin-top: 6px;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
 .card.is-skel .card-poster { box-shadow: none; transform: none; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 28px 18px; }
 .grid-foot { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 28px 18px; margin-top: 28px; }
 .grid-foot:has(.btn), .grid-foot:has(.grid-end) { display: flex; justify-content: center; }
 .grid-end { color: var(--text-3); font-size: 12px; padding: 20px 0; }
+
+/* ---------- suggestions ---------- */
+.rec { display: flex; flex-direction: column; min-width: 0; }
+.rec-act { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 12px; }
+.rec-act .icon-btn { width: 34px; height: 34px; color: var(--text-2); }
+.rec-act .icon-btn .material-symbols-rounded { font-size: 19px; }
+.rec-off {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 14px 10px;
+  border: 1px dashed var(--border-hover); border-radius: 6px; text-align: center; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere;
+}
+.rec-off b { font-weight: 500; color: var(--text-1); }
+.rec-more { margin-top: 56px; }
+.rec-new { max-width: 64ch; margin-bottom: 32px; font-size: 13px; color: var(--text-1); }
+.rec-new .btn { margin-top: 16px; }
 
 /* ---------- continue watching ---------- */
 .cw { position: relative; min-width: 0; transition: opacity .2s, transform .2s; }
@@ -786,6 +804,12 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
   .row-track:has(> .cw) { grid-auto-columns: 236px; }
   .card-title { font-size: 12px; }
   .card-meta { font-size: 11px; gap: 0 8px; }
+  .card-why { font-size: 11px; }
+  .rec-act { gap: 2px; }
+  .rec-act .btn.sm { height: 38px; min-width: 0; padding: 0 10px; }
+  .rec-act .btn .material-symbols-rounded { display: none; }
+  .rec-act .btn span { overflow: hidden; text-overflow: ellipsis; }
+  .rec-act .icon-btn { flex: none; width: 38px; height: 38px; }
   .filters { display: flex; flex-wrap: wrap; gap: 12px; }
   .filters > .field { flex: 1 1 calc(50% - 6px); }
   .filters > .field.grow { flex: 1 1 0; order: -1; }

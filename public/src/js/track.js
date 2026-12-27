@@ -36,7 +36,7 @@ const Track = (() => {
       if ((size += p.length + 1) > KEEP_MAX) break;
       parts.push(p);
     }
-    try { localStorage.setItem(KEY, `{${parts.join()}}`); } catch { try { localStorage.removeItem(KEY); } catch {} }
+    try { Store.put(KEY, `{${parts.join()}}`); } catch { try { localStorage.removeItem(KEY); } catch {} }
   }
 
   const isFresh = id => { const c = cache()[id]; return !!c && Date.now() - c.t < (c.m?.status === 'FINISHED' ? FRESH_ENDED : FRESH); };

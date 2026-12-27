@@ -5,6 +5,7 @@ const STATUSES_ORDER = ['watching', 'planned', 'completed', 'hold', 'dropped'];
 const FINISHED_AT = 0.9;    // fraction of an episode that counts as watched
 const MAX_TITLES = 5000;    // titles in My shows an import may reach, and titles with saved progress; the oldest go first
 const MAX_DETAILED = 500;   // of those, titles with positions saved per episode, which take far more room
+const MAX_NOT_INTERESTED = 2000;
 
 const Store = {
   // What localStorage held when shows and history were last read or written here.
@@ -20,11 +21,10 @@ const Store = {
 
   // Write to localStorage. When it is full, first give up cached data that can be loaded again.
   put(key, raw) {
-    try { localStorage.setItem(key, raw); }
-    catch (err) {
-      if (localStorage.getItem('kv_trackcache') === null) throw err;
-      localStorage.removeItem('kv_trackcache');
-      localStorage.setItem(key, raw);
+    for (const spare of ['kv_reccache', 'kv_trackcache', null]) {
+      try { localStorage.setItem(key, raw); return; }
+      catch (err) { if (!spare) throw err; }
+      localStorage.removeItem(spare);
     }
   },
 
@@ -406,6 +406,35 @@ const Store = {
     return p && p.d > 0 ? Math.min(1, p.t / p.d) : null;
   },
 
+  // Titles the user doesn't want suggested: { [animeId]: { at, t: title } }. The title is kept so the list can
+  // be shown without a request. It only affects suggestions, and stays on this device (and in backups).
+  _notInterested: null,
+
+  get notInterested() {
+    if (!this._notInterested) {
+      let saved = null;
+      try { saved = JSON.parse(this._read('kv_notinterested')); } catch {}
+      this._notInterested = Object.fromEntries(Object.entries(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}).filter(([, x]) => x && typeof x === 'object'));
+    }
+    return this._notInterested;
+  },
+
+  setNotInterested(id, title) {
+    this.fresh();
+    const all = this.notInterested, ids = Object.keys(all);
+    if (ids.length >= MAX_NOT_INTERESTED && !all[id]) delete all[ids.reduce((a, b) => ((all[b].at || 0) < (all[a].at || 0) ? b : a))];
+    all[id] = { at: Date.now(), t: String(title).slice(0, 200) };
+    this._write('kv_notinterested', all);
+    showsChanged();
+  },
+
+  clearNotInterested(id) {
+    this.fresh();
+    delete this.notInterested[id];
+    this._write('kv_notinterested', this.notInterested);
+    showsChanged();
+  },
+
   // Search history (most recent first)
   get searches() {
     try { return JSON.parse(localStorage.getItem('kv_searches') || '[]') || []; } catch { return []; }
@@ -446,7 +475,7 @@ const Store = {
 
   // Forget what's in memory and read localStorage again.
   reload() {
-    this._wl = this._prefs = this._progress = this._settings = this._status = null;
+    this._wl = this._prefs = this._progress = this._settings = this._status = this._notInterested = null;
     this._raw = {};
   },
 
@@ -501,7 +530,7 @@ function showsChanged() {
 
 // Another tab changed something: drop our copy so we don't write old data over it.
 addEventListener('storage', e => {
-  if (e.key !== null && !/^kv_(watchlist|progress|player|settings|status)$/.test(e.key)) return;
+  if (e.key !== null && !/^kv_(watchlist|progress|player|settings|status|notinterested)$/.test(e.key)) return;
   Store.reload();
   showsChanged();
 });
