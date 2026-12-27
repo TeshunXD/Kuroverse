@@ -220,9 +220,13 @@ const Backup = (() => {
     const noRoom = Object.assign(new Error('There isn\'t enough storage space in this browser. Nothing was changed.'), { kind: 'room' });
     try { Store.put(JOURNAL, JSON.stringify(before)); }
     catch { localStorage.removeItem(JOURNAL); throw noRoom; }
+    // Write over the old values, statuses first. Removing them before writing let another open tab see shows without
+    // statuses for a moment. It then made new ones, and On hold, Dropped and Planned were lost.
+    const write = () => Object.entries(values).sort(([a], [b]) => (b === KEYS.status) - (a === KEYS.status))
+      .forEach(([k, v]) => { if (v === null) localStorage.removeItem(k); else Store.put(k, v); });
     try {
-      Object.keys(values).forEach(k => localStorage.removeItem(k));
-      Object.entries(values).forEach(([k, v]) => { if (v !== null) Store.put(k, v); });
+      // Short of room, it may still fit once the old data is out of the way.
+      try { write(); } catch { Object.keys(values).forEach(k => localStorage.removeItem(k)); write(); }
     } catch {
       restore(before);
       localStorage.removeItem(JOURNAL);
