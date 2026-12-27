@@ -194,6 +194,7 @@ function openProfile(focus = '.drawer-close') {
   if (!syncUI.work) Object.assign(syncUI, { view: '', text: '', found: null, error: '' });
   // A list being read, or waiting for an answer, stays where it was.
   if (!importUI.run && !importUI.list) Object.assign(importUI, { view: '', text: '', error: '' });
+  if (!pushUI.work) Object.assign(pushUI, { error: '', note: '', ready: pushUI.ready || null });
   drawProfile();
   openSheet('profileSheet');
   setTimeout(() => {
@@ -249,6 +250,7 @@ function drawProfile() {
       ${sw('autoSkipOutro', 'Skip outros automatically', P.autoSkipOutro)}
       <p class="muted small">Auto skip works on direct streams that include intro and outro times.</p>
     </section>
+    <section class="pd-sec" id="pushSec" aria-labelledby="pushHead"></section>
     <section class="pd-sec" id="importSec" aria-labelledby="importHead"></section>
     <section class="pd-sec" id="syncSec"></section>
     <section class="pd-sec" id="backupSec">
@@ -264,6 +266,7 @@ function drawProfile() {
       <button class="btn btn-line full" data-wipe="search">${icon('search_off')}<span>Clear search history</span></button>
       <button class="btn btn-line full danger" data-wipe="watch">${icon('delete')}<span>Clear watch history</span></button>
     </section>`;
+  drawPush();
   drawImport();
   drawSync();
 }
@@ -272,6 +275,7 @@ document.getElementById('profileBody').addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'malFile') { if (t.files[0]) readList('mal', t.files[0]); t.value = ''; return; }
   if (t.dataset.importhand !== undefined) { importUI.override = t.checked; drawImport('[data-importhand]'); return; }
+  if (t.dataset.pushplanned !== undefined) { Push.setPlanned(t.checked); return; }
   if (t.id === 'backupFile') { if (t.files[0]) readBackup(t.files[0]); t.value = ''; return; }
   if (t.dataset.pref) Store.setPref(t.dataset.pref, t.checked);
   if (t.dataset.setting) { Store.setSetting(t.dataset.setting, t.checked); if (t.dataset.setting === 'stars') Stars.sync(); }
@@ -284,6 +288,7 @@ document.getElementById('profileBody').addEventListener('click', e => {
   if (b.dataset.subsize) { Store.setPref('subSize', b.dataset.subsize); drawProfile(); }
   if (b.dataset.backup) backupAction(b.dataset.backup);
   if (b.dataset.sync) syncAction(b.dataset.sync);
+  if (b.dataset.push) pushAction(b.dataset.push);
   if (b.dataset.import) importAction(b.dataset.import);
   if (b.dataset.wipe === 'search') { Store.clearSearches(); toast('Search history cleared'); }
   if (b.dataset.wipe === 'watch') {
@@ -291,6 +296,110 @@ document.getElementById('profileBody').addEventListener('click', e => {
     Store.clearProgress(); toast('Watch history cleared'); drawProfile(); Page.onWatchChange?.();
   }
 });
+
+/* ---------- notifications ---------- */
+const pushUI = { work: '', error: '', note: '', ready: null };
+
+const PUSH_ERRORS = {
+  offline: 'You\'re offline. Try again when you\'re connected.',
+  down: 'Notifications aren\'t available right now. Try again later.',
+  busy: 'That was tried a few times just now. Wait a minute, then try again.',
+  full: 'No more devices can be added at the moment. Try again tomorrow.',
+  refused: 'The notification couldn\'t be sent just now. Try again in a minute.',
+  unanswered: 'Your browser asked for permission and didn\'t get an answer. Try again and choose Allow.',
+  denied: 'Your browser didn\'t allow notifications.',
+  service: 'This browser couldn\'t set up notifications. Private windows can\'t have them. In Brave, first turn on "Use Google services for push messaging" in its privacy settings.'
+};
+
+function pushHTML() {
+  const { work, error, note, ready } = pushUI, st = Push.status(), saved = Push.state(), off = work ? ' disabled' : '';
+  const btn = (act, ic, label) => `<button class="btn btn-line full" data-push="${act}"${off}>${icon(ic)}<span>${label}</span></button>`;
+  const said = `${note ? `<p class="push-note" role="status">${esc(note)}</p>` : ''}${syncErrorHTML(error)}`;
+  const lead = 'Get a notification when a new episode of a show you\'re watching has aired, even when this site is closed.';
+  if (st === 'install') return `<p class="muted small">${lead} On iPhone and iPad this works once Kuroverse is on your Home Screen:</p>
+      <ol class="imp-steps push-steps">
+        <li>Open this site in Safari and tap Share ${icon('ios_share')}. On newer versions it may be under the ··· button.</li>
+        <li>Choose Add to Home Screen, then Add.</li>
+        <li>Open Kuroverse from the new icon, come back to this panel and turn notifications on.</li>
+      </ol>
+      <p class="muted small">You need iOS or iPadOS 16.4 or later. The Home Screen app keeps its own shows and history, so bring yours over with sync or a backup.</p>`;
+  if (st === 'old') return '<p class="muted small">Notifications need iOS or iPadOS 16.4 or later. Update in Settings → General → Software Update.</p>';
+  if (st === 'unsupported') return '<p class="muted small">This browser can\'t show notifications from websites. A current version of Chrome, Edge, Firefox or Safari can.</p>';
+  if (st === 'denied') return `<p class="muted small">Notifications from this site are blocked in your browser. To allow them:</p>
+      <ul class="imp-steps push-steps">
+        ${installedPhone() ? '<li>Open your device\'s settings, find Kuroverse under notifications and allow them.</li>' : '<li>On a computer, open the site settings from the icon left of the address and allow notifications.</li><li>On Android, open the browser\'s settings, then Site settings → Notifications, and allow this site.</li>'}
+        <li>Reload this page and turn them on here.</li>
+      </ul>${said}`;
+  if (st === 'on') {
+    const n = Push.count(), stale = Push.info()?.checked && Date.now() / 1000 - Push.info().checked > 6 * 3600;
+    return `<p class="sync-status" role="status">${icon('notifications_active')}<span>On for ${count(n, 'show')} on this device.${n ? '' : ' Shows are added when you start watching them.'}</span></p>
+      ${stale ? '<p class="backup-warn push-warn">Air times can\'t be checked at the moment, so notifications may come late.</p>' : ''}
+      <label class="switch-row"><span>Planned shows too</span><input type="checkbox" class="switch" data-pushplanned${saved.planned ? ' checked' : ''}></label>
+      ${btn('test', 'notifications', work === 'test' ? 'Sending…' : 'Send a test notification')}
+      ${btn('stop', 'notifications_off', work === 'stop' ? 'Turning off…' : 'Turn off')}${said}
+      <p class="muted small">Shows marked Watching are included. They come about half an hour after an episode airs, which can be before it plays here. Changes you make on another device count here after you open the site on this one.</p>`;
+  }
+  return `${saved.lost ? '<p class="backup-warn sync-gone" role="status">Notifications stopped because this browser no longer allows them.</p>' : ''}
+      <p class="muted small">${lead}</p>
+      ${ready === false ? `<p class="backup-warn push-warn" role="status">${PUSH_ERRORS.down}</p>` : btn('start', 'notifications', work === 'start' ? 'Turning on…' : 'Turn on')}${said}
+      <p class="muted small">The server keeps this browser's notification address and the AniList numbers of the shows, nothing else about you. Turning notifications off deletes both.</p>`;
+}
+const installedPhone = () => matchMedia('(display-mode: standalone)').matches && matchMedia('(pointer: coarse)').matches;
+
+function drawPush(focus) {
+  const box = document.getElementById('pushSec');
+  if (!box) return;
+  const had = box.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const html = `<h3 id="pushHead" tabindex="-1">New episode notifications</h3>${pushHTML()}`;
+  if (box._html !== html) { box._html = html; box.innerHTML = html; }
+  if (focus) (box.querySelector(focus) || box.querySelector('button'))?.focus();
+  else if (had) box.querySelector(had.push ? `[data-push="${had.push}"]` : '[data-pushplanned]')?.focus();
+  if (pushUI.ready === null && ['on', 'off'].includes(Push.status())) {
+    pushUI.ready = undefined; // being asked
+    Push.available().then(ok => { pushUI.ready = ok; drawPush(); });
+  }
+}
+
+function setPushUI(change = {}, focus) {
+  Object.assign(pushUI, { work: '', error: '', note: '' }, change);
+  // Don't pull the focus away from another part of the page when the panel is closed.
+  drawPush(document.querySelector('#profileSheet.open') ? focus : undefined);
+}
+
+async function pushAction(act) {
+  if (pushUI.work) return;
+  const run = Push[act](); // first, so the browser still sees the click
+  setPushUI({ work: act });
+  try {
+    const got = await run;
+    if (act === 'start') setPushUI({ note: 'Notifications are on. Send a test to see one.' }, '[data-push="test"]');
+    if (act === 'test') setPushUI({ note: 'Sent. It should appear in a few seconds. If it doesn\'t, check that your device allows notifications from this browser and isn\'t on Do Not Disturb.' }, '[data-push="test"]');
+    if (act === 'stop') setPushUI({ note: got ? 'Notifications are off, and the server has deleted what it had.' : 'Notifications are off. The server couldn\'t be reached, so what it has is deleted the next time you\'re here with a connection.' }, '[data-push="start"]');
+  } catch (err) {
+    if (!err.kind) console.error(err);
+    // A refusal shows in what the panel says from now on.
+    setPushUI({ error: Push.status() === 'denied' ? '' : PUSH_ERRORS[err.kind] || PUSH_ERRORS.down }, `[data-push="${act}"]`);
+  }
+}
+// The question on Home.
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-pushask]');
+  if (!b || pushUI.work) return;
+  if (b.dataset.pushask === 'no') { Push.dismiss(); Page.onPush?.(); toast('You can turn them on in your profile'); return; }
+  const run = Push.start(); // first, so the browser still sees the click
+  b.disabled = true;
+  pushUI.work = 'start';
+  try { await run; setPushUI(); toast('Notifications are on'); }
+  catch (err) {
+    if (!err.kind) console.error(err);
+    setPushUI();
+    openProfile('#pushHead');
+    setPushUI({ error: Push.status() === 'denied' ? '' : PUSH_ERRORS[err.kind] || PUSH_ERRORS.down });
+  }
+  Push.dismiss();
+  Page.onPush?.();
+});
+document.addEventListener('push', () => { if (!pushUI.work) drawPush(); Page.onPush?.(); });
 
 /* ---------- sync between devices ---------- */
 // What the section shows when it isn't simply on or off: 'enter' a code, 'join' (the preview) or the 'code' itself.
@@ -794,6 +903,7 @@ document.addEventListener('keydown', e => {
 
 /* ---------- shows: badges and new episodes ---------- */
 document.addEventListener('shows', () => {
+  if (document.querySelector('#profileSheet.open')) drawPush();
   updateWlBadge();
   Track.updateBadge();
   syncNav(router.path); // the active pill resizes with the badge
@@ -806,7 +916,7 @@ document.addEventListener('route', () => { if (!Track.fresh()) Track.sync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !Track.fresh()) Track.sync(); });
 
 /* ---------- installed app ---------- */
-// sw.js only supplies the offline page. It stores no site files, so it can't serve old ones.
+// sw.js supplies the offline page and shows notifications. It stores no site files, so it can't serve old ones.
 if ('serviceWorker' in navigator) {
   addEventListener('load', () => { navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); });
 }

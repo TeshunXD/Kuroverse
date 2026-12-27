@@ -274,6 +274,12 @@ function recPlanHTML(id, title) {
 const recOffHTML = title => `<div class="rec-off">${icon('visibility_off')}<p><b>${esc(title)}</b> won't be suggested again.</p><button class="btn btn-line sm" data-recundo aria-label="Undo. Suggest ${esc(title)} again">${icon('undo')}<span>Undo</span></button></div>`;
 
 /* ---------- new episodes ---------- */
+const pushAskHTML = `<section class="push-ask" aria-labelledby="askHead">
+    ${icon('notifications')}
+    <div><h2 id="askHead">Want to know when new episodes air?</h2><p>Get a notification for the shows you're watching, even when this site is closed.</p></div>
+    <span><button class="btn btn-accent sm" data-pushask="yes">Turn on</button><button class="btn btn-ghost sm" data-pushask="no">Not now</button></span>
+  </section>`;
+
 function newCardHTML({ m, count, next }) {
   const title = getTitle(m);
   const aired = m.nextAiringEpisode?.airingAt * 1000 <= Date.now() ? m.nextAiringEpisode : m.lastAired;

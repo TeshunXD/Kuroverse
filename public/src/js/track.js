@@ -137,6 +137,16 @@ const Track = (() => {
     saveOffline(list);
   }
 
+  // Shows to announce new episodes of: the ones that would show up under New episodes, except those that
+  // ended a while ago. Ones known to be airing come first, then the latest changes.
+  function announceable(planned) {
+    const rank = id => (cache()[id]?.m?.nextAiringEpisode ? 1 : 0);
+    return byStatus('watching', ...(planned ? ['planned'] : [])).filter(raises).filter(id => {
+      const m = cache()[id]?.m;
+      return !(m?.status === 'CANCELLED' || (m?.status === 'FINISHED' && Date.now() / 1000 - lastAiredAt(m) > RECENT));
+    }).sort((a, b) => rank(b) - rank(a) || (Store.statuses[b].at || 0) - (Store.statuses[a].at || 0));
+  }
+
   // Load what's missing or out of date for the shows we follow, then redraw.
   let syncing = null;
   function sync() {
@@ -153,5 +163,5 @@ const Track = (() => {
   // Nothing to load, or a load failed moments ago.
   const fresh = () => !!syncing || Date.now() - failed < RETRY || followed().every(isFresh);
 
-  return { media, loaded, known, news, upcoming, sync, fresh, updateBadge, timer: 0 };
+  return { media, loaded, known, news, upcoming, announceable, sync, fresh, updateBadge, timer: 0 };
 })();

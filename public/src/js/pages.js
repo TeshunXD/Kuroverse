@@ -1,12 +1,13 @@
 // Page renderers. Each gets (params, query, tok); tok goes stale when the user navigates away.
 const app = document.getElementById('app');
-const Page = { onWatchChange: null, onShows: null, cleanup: [] };
+const Page = { onWatchChange: null, onShows: null, onPush: null, cleanup: [] };
 
 function beginPage(html, cls = '') {
   Page.cleanup.forEach(fn => { try { fn(); } catch {} });
   Page.cleanup = [];
   Page.onWatchChange = null;
   Page.onShows = null;
+  Page.onPush = null;
   app.className = 'page ' + cls;
   app.innerHTML = html;
   app.classList.remove('enter');
@@ -126,7 +127,7 @@ async function renderHome(params, query, tok) {
   const byId = {};
   (personal?.list || []).forEach(m => { byId[m.id] = m; });
   const rows = [];
-  rows.push(`<div id="cwSlot"></div><div id="newSlot"></div>`);
+  rows.push(`<div id="cwSlot"></div><div id="newSlot"></div><div id="pushSlot"></div>`);
   if (home.recent.length) rows.push(rowHTML({ title: 'Newly released', sub: 'Episodes that aired this week', more: '#/schedule', items: home.recent.map(a => cardHTML(a.media, { epBadge: a.episode, note: timeAgo(a.airingAt * 1000) })).join('') }));
   rows.push(`<div id="pickSlot"></div>`);
   rows.push(rowHTML({ title: 'Trending now', more: '#/discover/trending', items: home.trending.map(m => cardHTML(m)).join('') }));
@@ -173,12 +174,16 @@ async function renderHome(params, query, tok) {
     const plan = await Recs.get({ background: true });
     if (router.live(tok)) drawRecs(plan);
   };
+  // Offered once, to someone it's useful for. It can be turned on in the profile drawer at any time.
+  const drawAsk = async () => { const yes = await Push.mayAsk(); if (router.live(tok)) fill('pushSlot', yes ? pushAskHTML : ''); };
   drawContinue();
   drawNew();
+  drawAsk();
   if (Recs.current()) drawRecs(Recs.current());
   else if (Recs.hasTaste()) fill('pickSlot', skeletonRow('Picked for you'));
   loadRecs();
-  Page.onShows = () => { drawContinue(); drawNew(); loadRecs(); };
+  Page.onShows = () => { drawContinue(); drawNew(); drawAsk(); loadRecs(); };
+  Page.onPush = drawAsk;
   Page.onWatchChange = () => {
     // New titles need fresh media; the rest redraw from what we have.
     if (continueIds().some(id => !byId[id])) router.resolve(); else drawContinue();
