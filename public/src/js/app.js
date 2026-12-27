@@ -69,17 +69,20 @@ async function goRandom() {
 
 /* ---------- sheets (search, profile) ---------- */
 let lastFocus = null;
+let opening = null; // the panel that is about to show, so closing it right away works
 function openSheet(id) {
   closeSheets();
   const el = document.getElementById(id);
   lastFocus = document.activeElement;
   el.hidden = false;
-  requestAnimationFrame(() => el.classList.add('open'));
+  opening = el;
+  requestAnimationFrame(() => { if (opening === el) el.classList.add('open'); });
   document.body.classList.add('sheet-open');
 }
 
 function closeSheets() {
-  document.querySelectorAll('.sheet.open').forEach(el => {
+  opening = null;
+  document.querySelectorAll('.sheet:not([hidden])').forEach(el => {
     el.classList.remove('open');
     setTimeout(() => { if (!el.classList.contains('open')) el.hidden = true; }, 260);
   });
