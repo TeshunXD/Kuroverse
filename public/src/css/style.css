@@ -757,6 +757,25 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .seg button:hover { color: var(--text-0); }
 .seg button.on { background: var(--accent); color: var(--on-accent); }
 
+/* ---------- account ---------- */
+.me-letter { font: 600 15px/1 var(--display); color: var(--accent); }
+.btn.top-login { height: 40px; padding: 0 16px; border-radius: 999px; }
+.restore-bar { position: fixed; left: 50%; bottom: 24px; z-index: 90; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: min(620px, calc(100% - 32px)); padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border-hover); background: var(--bg-2); font-size: 12.5px; color: var(--text-0); }
+.restore-bar > .material-symbols-rounded { flex: none; font-size: 20px; color: var(--accent); }
+.restore-bar .btn { flex: none; }
+.restore-page { padding-top: calc(var(--nav-h) + 48px); min-height: 70vh; }
+.acct-ask { margin-bottom: 26px; }
+.acct-name { margin-bottom: 8px; font-size: 13.5px; color: var(--text-1); overflow-wrap: anywhere; }
+.acct-name b { color: var(--text-0); font-weight: 600; }
+.backup-box.acct-form label { margin-top: 18px; font: 500 12.5px/1.3 var(--font); }
+.backup-box.acct-form .input-ic { margin-top: 8px; }
+.acct-pw input { padding-right: 46px; }
+.acct-eye { position: absolute; right: 2px; top: 50%; width: 40px; height: 40px; margin-top: -20px; display: grid; place-items: center; border-radius: 8px; color: var(--text-2); }
+.acct-eye:hover { color: var(--text-0); }
+.imp-linked { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; color: var(--text-1); }
+.imp-linked b { color: var(--text-0); overflow-wrap: anywhere; min-width: 0; }
+.imp-linked .btn { margin-left: auto; }
+
 /* ---------- toast, footer ---------- */
 .toast {
   position: fixed; left: 50%; bottom: 28px; z-index: 500; transform: translateX(-50%) translateY(16px); opacity: 0;
@@ -799,6 +818,8 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
   .tabbar a.on .material-symbols-rounded { font-variation-settings: 'FILL' 1, 'wght' 500; }
   body { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
   .toast { bottom: calc(80px + env(safe-area-inset-bottom)); }
+  .restore-bar { bottom: calc(74px + env(safe-area-inset-bottom)); }
+  .btn.top-login { padding: 0 13px; }
   .foot { margin-top: 64px; }
   .eps { grid-template-columns: 1fr; }
   .field.grow { grid-column: 1 / -1; }
@@ -854,6 +875,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
   .nu-list a { flex-basis: 100%; }
   .nu-list .muted { flex: 1; }
 }
+@media (max-width: 350px) { .top-actions:has(#topLogin:not([hidden])) [aria-label="Random anime"] { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }

@@ -671,10 +671,12 @@ const importButton = `<button class="btn btn-line" onclick="openImport()">${icon
 async function renderLibrary({ tab }, query, tok) {
   const TABS = [['continue', 'Continue watching'], ['watchlist', 'My shows'], ['history', 'History']];
   if (!TABS.some(([k]) => k === tab)) tab = 'continue';
-  beginPage(`<div class="wrap">${pageHead('Library', Sync.isOn() ? 'Synced between your devices.' : 'Saved in this browser.')}
+  beginPage(`<div class="wrap">${pageHead('Library', Account.isOn() || Account.status().work ? 'Saved to your account.' : Sync.isOn() ? 'Synced between your devices.' : 'Saved in this browser.')}
+    ${wantsAccount() ? acctAskHTML() : ''}
     ${tabsHTML(TABS, tab, k => `#/library/${k}`)}<div id="lib">${tab === 'history' ? '' : skeletonGrid(12)}</div></div>`);
   moveInk(app);
   const box = app.querySelector('#lib');
+  if (Account.status().work && !Object.keys(Store.statuses).length) { box.innerHTML = restoringHTML(); return; }
 
   try {
     if (tab === 'continue') {

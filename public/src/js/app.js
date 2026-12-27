@@ -197,6 +197,7 @@ function openProfile(focus = '.drawer-close') {
   if (!syncUI.work) Object.assign(syncUI, { view: '', text: '', found: null, error: '' });
   // A list being read, or waiting for an answer, stays where it was.
   if (!importUI.run && !importUI.list) Object.assign(importUI, { view: '', text: '', error: '' });
+  if (!acctUI.work && acctUI.view !== 'code' && !focus.startsWith('#acctSec')) Object.assign(acctUI, { view: '', error: '' });
   if (!pushUI.work) Object.assign(pushUI, { error: '', note: '', ready: pushUI.ready || null });
   drawProfile();
   openSheet('profileSheet');
@@ -223,13 +224,14 @@ function statsHTML() {
         <div><dt>Time watched</dt><dd>${hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.round(seconds / 60)} min`}</dd></div>
         <div><dt>My shows</dt><dd>${Object.keys(Store.statuses).length}</dd></div>
       </dl>
-      <p class="muted small">${Sync.isOn() ? 'Your shows and history sync with your other devices. Settings stay on this one.' : 'There are no accounts. Your history, shows and settings stay in this browser unless you turn on sync or move them with a backup.'}</p>`;
+      <p class="muted small">${Account.isOn() ? 'Your shows and history are saved to your account. Settings stay on this device.' : Sync.isOn() ? 'Your shows and history sync with your other devices. Settings stay on this one.' : 'Your history, shows and settings are only in this browser. An account, sync or a backup keeps them if it clears its storage.'}</p>`;
 }
 
 function drawProfile() {
   const P = Store.prefs, S = Store.settings;
   const sw = (key, label, on, kind = 'pref') => `<label class="switch-row"><span>${label}</span><input type="checkbox" class="switch" data-${kind}="${key}"${on ? ' checked' : ''}></label>`;
   document.getElementById('profileBody').innerHTML = `
+    <section class="pd-sec" id="acctSec" aria-labelledby="acctHead"></section>
     <section class="pd-sec">
       <h3>On this device</h3>
 <div id="pdStats">${statsHTML()}</div>
@@ -269,9 +271,11 @@ function drawProfile() {
       <button class="btn btn-line full" data-wipe="search">${icon('search_off')}<span>Clear search history</span></button>
       <button class="btn btn-line full danger" data-wipe="watch">${icon('delete')}<span>Clear watch history</span></button>
     </section>`;
+  drawAccount();
   drawPush();
   drawImport();
   drawSync();
+  if (!Account.isOn() && Account.status().available === null) Account.check().then(ok => { if (ok === false && !acctUI.work) setAcctUI({ view: '' }); });
 }
 
 document.getElementById('profileBody').addEventListener('change', e => {
@@ -444,6 +448,8 @@ function drawSyncStatus() {
 function drawSync(focus) {
   const box = document.getElementById('syncSec');
   if (!box) return;
+  // An account does all of this by itself.
+  box.hidden = Account.isOn();
   const { view, found, error, work } = syncUI, on = Sync.isOn(), off = work ? ' disabled' : '';
   const btn = (act, ic, label, cls = 'btn-line') => `<button class="btn ${cls} full" data-sync="${act}"${off}>${icon(ic)}<span>${label}</span></button>`;
   const cancel = `<button class="btn btn-ghost full" data-sync="cancel"${off}>Cancel</button>`;
@@ -491,7 +497,7 @@ function drawSync(focus) {
       + syncErrorHTML(error);
   } else {
     html += `${Sync.status().gone ? `<p class="backup-warn sync-gone" role="status">Sync has ended on this device. The synced copy was deleted from another device, or not used for over a year. Your shows and history are still here.</p>` : ''}
-      <p class="muted small">Keep shows, statuses and watch history the same on your phone and computer. No account: a private code links your devices, and your data is encrypted before it leaves this one.</p>
+      <p class="muted small">Keep shows, statuses and watch history the same on your phone and computer. Without an account, a private code links your devices, and your data is encrypted before it leaves this one.</p>
       ${btn('start', 'sync', work === 'start' ? 'Turning on…' : 'Turn on sync')}${btn('enter', 'key', 'I have a code')}${syncErrorHTML(error)}`;
   }
   box.innerHTML = html;
@@ -507,6 +513,7 @@ function setSyncUI(change, focus) {
 }
 
 async function findCode(text) {
+  if (Account.isOn()) { toast('Your account already syncs this device. Log out to use a code'); return; }
   const code = Sync.readCode(text);
   if (!code) { setSyncUI({ view: 'enter', text, error: SYNC_ERRORS.code }, '#syncCode'); return; }
   if (code === Sync.code()) { setSyncUI({ view: '', text: '' }, '[data-sync]'); toast('This device already syncs with that code'); return; }
@@ -550,6 +557,7 @@ async function syncAction(act) {
 document.getElementById('profileBody').addEventListener('submit', e => {
   e.preventDefault();
   if (e.target.id === 'importForm' && !importUI.run) readList('anilist', e.target.querySelector('input').value);
+  if (e.target.id === 'acctForm') submitAccount(e.target);
   if (e.target.id === 'syncForm' && !syncUI.work) findCode(e.target.querySelector('input').value);
 });
 
@@ -676,8 +684,11 @@ function drawImport(focus) {
         ${cancel}
       </div>`;
   } else {
+    const linked = Account.anilist();
     html += `<p class="muted small">Bring your statuses and watched episodes from another site. Your list there isn't changed.</p>
-      ${btn('anilist', 'person_search', 'From AniList')}${btn('mal', 'upload_file', 'From MyAnimeList')}`;
+      ${linked ? `<p class="imp-linked">AniList: <b>${esc(linked)}</b> <button type="button" class="btn btn-ghost sm" data-import="unlink">Unlink</button></p>
+      ${btn('refresh', 'refresh', 'Refresh from AniList')}<p class="muted small">Adds what's new on that list. Nothing here is removed.</p>${syncErrorHTML(error)}` : ''}
+      ${btn('anilist', 'person_search', linked ? 'From another AniList name' : 'From AniList')}${btn('mal', 'upload_file', 'From MyAnimeList')}`;
   }
   // Keep the opened name lists open when the switch redraws the preview.
   const open = [...box.querySelectorAll('details')].map(d => d.open);
@@ -696,21 +707,31 @@ function setImportUI(change, focus) {
 // Take in what other devices uploaded first, so the comparison is with the latest. Doesn't wait long.
 const syncFirst = () => (Sync.isOn() ? Promise.race([Sync.run(), new Promise(r => setTimeout(r, 6000))]) : null);
 
-async function readList(kind, source) {
+// `now` saves it without the summary: a list that was looked over once before, and nothing is ever removed.
+async function readList(kind, source, now) {
   importUI.run?.abort();
   const run = new AbortController(), mine = () => importUI.run === run;
-  setImportUI({ run, step: kind, done: 0, total: 0, wait: 0, list: null, override: false, view: kind, text: kind === 'anilist' ? source : '' }, 'h4');
+  setImportUI({ run, step: kind, done: 0, total: 0, wait: 0, list: null, override: false, view: now ? '' : kind, text: kind === 'anilist' ? source : '' }, 'h4');
   const step = change => { if (mine()) { Object.assign(importUI, change); drawImportStep(); } };
   try {
     const list = await ListImport[kind](source, { signal: run.signal, onWait: wait => step({ wait }), onProgress: (done, total) => step({ done, total }) });
     await syncFirst();
     if (!mine()) return;
+    if (now) {
+      const n = ListImport.apply(list, false);
+      setImportUI({ run: null }, '[data-import="refresh"]');
+      document.getElementById('pdStats').innerHTML = statsHTML();
+      pageStale = pageStale || n > 0;
+      refreshPage();
+      toast(n ? `${count(n, 'show')} updated from AniList` : 'Already up to date with AniList');
+      return;
+    }
     setImportUI({ run: null, list }, 'h4');
     if (!document.querySelector('#profileSheet.open')) toast('Your list is ready. Open Profile to finish the import');
   } catch (err) {
     if (!mine()) return;
     if (!err.shown && !err.status && !(err instanceof TypeError)) console.error(err);
-    setImportUI({ run: null, error: ListImport.explain(err) }, kind === 'anilist' ? '#importUser' : '[data-import="file"]');
+    setImportUI({ run: null, error: err.kind === 'room' ? err.message : ListImport.explain(err) }, now ? '[data-import="refresh"]' : kind === 'anilist' ? '#importUser' : '[data-import="file"]');
     if (!document.querySelector('#profileSheet.open')) toast('Your list couldn\'t be read. Open Profile to see why');
   }
 }
@@ -718,6 +739,8 @@ async function readList(kind, source) {
 async function importAction(act) {
   if (importUI.saving) return;
   if (act === 'anilist' || act === 'mal') { setImportUI({ view: act, text: '' }, act === 'mal' ? 'h4' : '#importUser'); return; }
+  if (act === 'refresh') { readList('anilist', Account.anilist(), true); return; }
+  if (act === 'unlink') { Account.setAnilist(''); setImportUI({}, '[data-import]'); return; }
   if (act === 'file') { document.getElementById('malFile').click(); return; }
   if (act === 'cancel') {
     const { run, view } = importUI;
@@ -732,6 +755,8 @@ async function importAction(act) {
   try {
     await syncFirst();
     const n = ListImport.apply(importUI.list, importUI.override);
+    if (importUI.list.from === 'AniList') Account.setAnilist(importUI.list.name);
+    if (!Account.isOn()) Account.setAsked(false); // the library then offers one
     Object.assign(importUI, { view: '', text: '', list: null, saving: false, override: false });
     router.go('/library/watchlist'); // also closes the drawer
     toast(`${count(n, 'show')} imported`);
@@ -941,9 +966,9 @@ router.on('/room', Together.page);
 router.on('*', renderNotFound);
 
 router.init();
+const restoring = beginAccount();
 updateWlBadge();
 Track.updateBadge();
 Stars.sync();
-router.resolve();
-openSyncLink();
-Together.begin();
+if (restoring) restoring.then(() => { router.resolve(); openSyncLink(); Together.begin(); });
+else { router.resolve(); openSyncLink(); Together.begin(); }

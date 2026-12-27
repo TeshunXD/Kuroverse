@@ -1,5 +1,6 @@
 import { Room, handleRoom } from './rooms.js';
 import { handlePush, runPush } from './push.js';
+import { handleAccount } from './account.js';
 
 export { Room };
 
@@ -168,6 +169,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/sync') return handleSync(request, env, ctx, url);
+    if (url.pathname === '/api/account' || url.pathname.startsWith('/api/account/')) return handleAccount(request, env, ctx, url, { allow, readBody });
     if (url.pathname === '/api/room') return handleRoom(request, env, url, allow);
     if (url.pathname === '/api/push' || url.pathname === '/api/push/test') return handlePush(request, env, url, { allow, readBody });
 

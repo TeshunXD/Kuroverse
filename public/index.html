@@ -44,12 +44,14 @@
         <span class="material-symbols-rounded" aria-hidden="true">casino</span>
       </button>
       <button class="icon-btn" onclick="openProfile()" aria-label="Profile and settings" title="Profile and settings">
-        <span class="material-symbols-rounded" aria-hidden="true">person</span>
+        <span class="material-symbols-rounded" aria-hidden="true" id="meIcon">person</span>
       </button>
+      <button class="btn btn-accent sm top-login" id="topLogin" data-acct="open">Log in</button>
     </div>
   </div>
 </header>
 
+<div class="restore-bar" id="restoreBar" role="status" hidden></div>
 <main id="app" tabindex="-1"></main>
 
 <footer class="foot">
@@ -117,6 +119,7 @@
 <script src="src/js/components.js" defer></script>
 <script src="src/js/track.js" defer></script>
 <script src="src/js/sync.js" defer></script>
+<script src="src/js/account.js" defer></script>
 <script src="src/js/push.js" defer></script>
 <script src="src/js/import.js" defer></script>
 <script src="src/js/recs.js" defer></script>
@@ -124,6 +127,7 @@
 <script src="src/js/player.js" defer></script>
 <script src="src/js/together.js" defer></script>
 <script src="src/js/pages.js" defer></script>
+<script src="src/js/accountpanel.js" defer></script>
 <script src="src/js/app.js" defer></script>
 </body>
 </html>

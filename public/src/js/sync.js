@@ -1,6 +1,6 @@
-// Sync between devices, without accounts.
+// Sync between devices.
 //
-// A device that syncs has a random code. Two values are derived from it in the browser: a credential,
+// A device that syncs has a random code. It is typed in by hand, or comes with an account (account.js). Two values are derived from it in the browser: a credential,
 // which the server knows only as a hash, and an encryption key, which never leaves the device.
 //
 // The page always works from the normal localStorage data (store.js). Next to it this file keeps a
@@ -10,7 +10,7 @@
 // the same result in any order, and an older copy can't undo a removal.
 const Sync = (() => {
   const STATE = 'kv_sync';        // { code, okAt, skew, err, tries } while on, { gone } after the server copy went away
-  const RECORD = 'kv_syncdoc';    // { tag, ver, n, sent, stopped, doc }: n counts local changes, sent is the last one uploaded
+  const RECORD = 'kv_syncdoc';    // { tag, acct, ver, n, sent, stopped, doc }: n counts local changes, sent is the last one uploaded
   const API = '/api/sync';
   // Format 2 is the same, but holds things that versions from before list imports would undo: they keep only
   // 500 titles of history, and turn an automatic On hold or Dropped into Watching. They leave format 2 alone.
@@ -382,13 +382,18 @@ const Sync = (() => {
   // Tabs learn of each other's writes a moment late, so one tab can save older data over what another just
   // received. That must not pass for a deletion. So each tab notes only the titles it changed itself,
   // compared with the record it last saw, and adds that to whatever the record holds now.
+  // Stored data that is missing or unreadable, though the record says there was some.
+  function vanished(doc) {
+    const lost = (key, part) => Object.keys(part).length && !(v => v && typeof v === 'object')(readAny(key));
+    return lost('kv_progress', doc.hist) || lost('kv_status', doc.shows) || lost('kv_watchlist', doc.shows);
+  }
+
   function observe() {
     if (!isOn()) return null;
     const rec = loadRecord();
     if (!rec) return null;
     // Data that vanished or can't be read is a fault, not the user deleting everything. Put it back.
-    const lost = (key, part) => Object.keys(part).length && !(v => v && typeof v === 'object')(readAny(key));
-    if (lost('kv_progress', rec.doc.hist) || lost('kv_status', rec.doc.shows) || lost('kv_watchlist', rec.doc.shows)) {
+    if (vanished(rec.doc)) {
       Backup.replaceShared(toData(rec.doc));
       return rec;
     }
@@ -469,7 +474,7 @@ const Sync = (() => {
     if (JSON.stringify(doc) !== before) { Backup.replaceShared(toData(doc)); arrived(); }
     const same = JSON.stringify(doc) === JSON.stringify(remote);
     const n = rec.n + 1;
-    saveRecord({ tag: k.tag, ver: version, n, sent: same ? n : -1, doc });
+    saveRecord({ tag: k.tag, acct: rec.acct, ver: version, n, sent: same ? n : -1, doc });
   }
 
   function firstLink(remote) {
@@ -527,7 +532,18 @@ const Sync = (() => {
         setState({ okAt: Date.now(), skew: skew(), err: undefined, tries: undefined });
       } catch (err) {
         if (state().code !== code) return;
-        if (err.kind === 'gone') { forget({ gone: Date.now() }); return; }
+        if (err.kind === 'gone') {
+          // With an account, the copy may only have moved, or this browser was logged out from another one.
+          try {
+            const now = await Account.moved();
+            if (!now) { forget({ gone: Date.now() }); return; }
+            if (state().code !== code) return;
+            if (now === 'out') { park(); return; }
+            await take(now.code, now.id, true);
+            setState({ okAt: Date.now(), err: undefined, tries: undefined });
+            return;
+          } catch (e) { err = e; }
+        }
         if (!err.kind) console.error(err);
         const tries = (state().tries || 0) + 1;
         setState({ err: err.kind || 'down', tries, skew: skew() });
@@ -597,37 +613,105 @@ const Sync = (() => {
     return { code, k, version: got.version, remote, there: count(toData(remote)), here: count(mine), after: count(toData(doc)), back };
   }
 
-  function joined(k, remote) {
+  function joined(k, remote, acct) {
     Store.fresh();
     const mine = Backup.shared(), rec = loadRecord();
-    // This device synced with the same code before, so its record tells older copies from new changes.
-    if (rec?.tag === k.tag) {
+    // This device synced with the same code or account before, so its record tells older copies from new changes.
+    if (rec && (rec.tag === k.tag || (acct && rec.acct === acct))) {
       const doc = merge(rec.doc, emptyDoc());
-      record(doc, mine, rec.stopped ? rec.stopped + 1 : undefined);
+      if (!vanished(rec.doc)) record(doc, mine, rec.stopped ? rec.stopped + 1 : undefined);
       return { mine, doc: merge(doc, remote) };
     }
     return { mine, doc: firstLink(remote) };
   }
 
   async function join(p) {
-    return alone(async () => {
-      const { doc } = joined(p.k, p.remote);
-      Backup.replaceShared(toData(doc));
-      const same = JSON.stringify(doc) === JSON.stringify(p.remote);
-      saveRecord({ tag: p.k.tag, ver: p.version, n: 1, sent: same ? 1 : 0, doc });
-      setState({ code: p.code, okAt: undefined, err: undefined, tries: undefined, gone: undefined, skew: skew() });
-      if (!isOn()) { localStorage.removeItem(RECORD); throw problem('room'); }
-      arrived();
-    }).then(() => run());
+    return alone(async () => combine(p)).then(() => run());
   }
+
+  function combine({ code, k, remote, version }, acct) {
+    const { doc } = joined(k, remote, acct);
+    Backup.replaceShared(toData(doc));
+    const same = JSON.stringify(doc) === JSON.stringify(remote);
+    saveRecord({ tag: k.tag, acct, ver: version, n: 1, sent: same ? 1 : 0, doc });
+    setState({ code, okAt: undefined, err: undefined, tries: undefined, gone: undefined, skew: skew() });
+    if (state().code !== code) { localStorage.removeItem(RECORD); throw problem('room'); }
+    arrived();
+  }
+
+  /* ---------- for account.js ---------- */
+  // Use an account's code here. What this device has is combined with what is there, never put over it, and
+  // nothing is uploaded before the account's copy has been read.
+  async function adopt(code, acct) {
+    need();
+    if (isOn() && state().code !== code && loadRecord()?.acct !== acct) await stop();
+    await alone(() => take(code, acct));
+    return run();
+  }
+
+  async function take(code, acct, again) {
+    if (state().code === code && !again) {
+      const rec = loadRecord();
+      if (rec && rec.acct !== acct) saveRecord({ ...rec, acct });
+      return;
+    }
+    const k = await keys(code);
+    let got = null;
+    try { got = await api('GET', k.cred); } catch (err) { if (err.kind !== 'gone') throw err; }
+    if (!got) {
+      // A new account, or its copy was deleted with the sync code. The server only takes this if there is none.
+      const first = joined(k, emptyDoc(), acct).doc, made = await api('POST', k.cred, { body: JSON.stringify({ data: await encode(first, k.key) }) });
+      got = made.conflict ? made : { version: made.version, remote: first };
+    }
+    combine({ code, k, version: got.version, remote: got.remote || await decode(got.data, k.key) }, acct);
+  }
+
+  // Copy the data to a new code. `finish` has the server switch the account to it and delete the old copy,
+  // which it refuses with 'changed' if another device wrote to that in the meantime.
+  async function move(code, finish) {
+    need();
+    const k = await keys(code);
+    for (let i = 0; ; i++) {
+      let got = null;
+      try { got = await api('GET', k.cred); } catch (err) { if (err.kind !== 'gone') throw err; }
+      const doc = got ? await decode(got.data, k.key) : emptyDoc(), next = newCode(), to = await keys(next);
+      const made = await api('POST', to.cred, { body: JSON.stringify({ data: await encode(doc, to.key) }) });
+      if (made.conflict) throw problem('down');
+      try { return { code: next, ...await finish(next, k.cred, got ? got.version : null) }; }
+      catch (err) {
+        // Without an answer the account may have moved after all, so the new copy has to stay.
+        if (err.answered) api('DELETE', to.cred).catch(() => {});
+        if (err.kind !== 'changed' || i > 3) throw err;
+      }
+    }
+  }
+
+  // Log out and remove the shows and history here. Only once everything is safely uploaded.
+  async function wipe() {
+    if (isOn()) {
+      await run();
+      await alone(async () => {
+        const rec = observe();
+        if (!rec || !rec.ver || pending(rec)) throw problem('unsent');
+        forget();
+        Backup.replaceShared(toData(emptyDoc()));
+      });
+    } else throw problem('unsent');
+    arrived();
+  }
+
+  const credential = async code => (await keys(code)).cred;
 
   // Leave the group. Sends what's pending first if it can, and keeps the record for a later return.
   async function stop() {
     let rec = null;
     try { rec = observe(); } catch {}
     if (pending(rec)) await Promise.race([run(), sleepFor(5000)]);
-    rec = loadRecord();
-    const t = now();
+    park();
+  }
+
+  function park() {
+    const rec = loadRecord(), t = now();
     unplan();
     ready = null;
     localStorage.removeItem(STATE);
@@ -713,7 +797,7 @@ const Sync = (() => {
   addEventListener('hashchange', () => { if (takeLink()) document.dispatchEvent(new CustomEvent('synclink')); });
 
   return {
-    start, preview, join, stop, erase, run, readCode, pretty, link, isOn, supported,
+    start, preview, join, stop, erase, run, adopt, move, wipe, forget, credential, newCode, toB64, fromB64, readCode, pretty, link, isOn, supported,
     code: () => state().code || null,
     status: () => { const s = state(); return { on: !!s.code, busy, okAt: s.okAt || 0, err: s.code && navigator.onLine === false ? 'offline' : s.err || '', gone: s.gone || 0, waiting: isOn() && pending(loadRecord()) }; },
     clearGone: () => { if (state().gone) { localStorage.removeItem(STATE); tell(); } },

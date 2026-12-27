@@ -4,17 +4,17 @@ Anime browsing and streaming site. Catalog data comes from the public AniList AP
 
 ## How it's served
 
-A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)), runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)) and sends notifications for new episodes (`push.js`, `/api/push`, see [New episode notifications](#new-episode-notifications)). Every other `/api/*` path returns 404.
+A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also keeps accounts at `/api/account` (`account.js`, see [Accounts](#accounts)), stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)), runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)) and sends notifications for new episodes (`push.js`, `/api/push`, see [New episode notifications](#new-episode-notifications)). Every other `/api/*` path returns 404.
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
 ## Pages
 
-Home (featured deck, continue watching, new episodes for you, newly released, picked for you, trending, this season, because you finished a show, next season), For you (more suggestions, and what you turned down), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, notifications, list import, sync and backups.
+Home (featured deck, continue watching, new episodes for you, newly released, picked for you, trending, this season, because you finished a show, next season), For you (more suggestions, and what you turned down), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your account, local stats, accent color, starfield toggle, player defaults, notifications, list import, sync and backups.
 
 ## Smart tracking
 
-Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync or notifications, or are in a room.
+Everything here is kept in the browser's localStorage. Nothing is stored on a server unless you make an account, turn on sync or notifications, or are in a room.
 
 - **My shows and watch status.** Every show you add or start has a status: Watching, Planned, Completed, On hold or Dropped. Change it from the show's page, filter by it in Library → My shows. Adding a show makes it Planned, starting it makes it Watching, and finishing the last episode makes it Completed. A status you pick yourself stays until you change it or choose "Update automatically" in the same menu.
 - **New episodes.** Home shows a row of shows with released episodes you haven't watched; each poster plays the next one. The number on Home in the navigation is how many shows that is. Release data comes from AniList, up to 200 shows per request, and is reused for 15 minutes (a day for shows that have finished airing).
@@ -31,6 +31,8 @@ Everything here is kept in the browser's localStorage. There are no accounts, an
 | `kv_progress` | Watch history: up to 5,000 titles, of which the 500 most recent can have a position per episode. The oldest go first |
 | `kv_player`, `kv_settings`, `kv_searches` | Player defaults, appearance, recent searches |
 | `kv_sync`, `kv_syncdoc` | Only with sync: this device's code and last result, and the record of when each thing changed. Not in backups |
+| `kv_account` | Only with an account: its id and name, when it was last checked, and whether you were logged out or closed the offer to make one. Not in backups |
+| `kv_anilist` | The AniList name you last imported from. Not in backups; stored encrypted with your account |
 | `kv_room_name` | Your name in rooms, if you gave one. Not in backups. The room you are in is in sessionStorage as `kv_room` |
 | `kv_push` | Notifications: on or off, this browser's push subscription, and that Home has asked about them. Not in backups or sync. A copy for the service worker, with the shows' titles and how far you've watched, is in IndexedDB as `kuroverse` while they are on |
 | `kv_notinterested` | Titles you marked as not interested, up to 2,000. In backups, but not synced |
@@ -73,7 +75,7 @@ Only AniList ids and up to two genre or tag names are sent, and only to AniList.
 
 Profile drawer → Import a list, or the button on an empty Library page. It brings in statuses and how many episodes were watched, and shows a summary before saving anything. The code is `public/src/js/import.js`.
 
-- **AniList:** a username or profile address. The profile has to be public; there is no login.
+- **AniList:** a username or profile address. The profile has to be public; there is no login. The name is remembered, with your account if you have one, and **Refresh from AniList** then adds what's new in one click, without the summary.
 - **MyAnimeList:** the export file from its [export page](https://myanimelist.net/panel.php?go=export) (`.xml.gz` or `.xml`). The file is read in the browser and never uploaded. Only the MyAnimeList ids are sent, to AniList, to find the matching shows, 250 per request. Titles AniList doesn't have are listed by name and left out.
 
 | On the list | Here |
@@ -92,6 +94,23 @@ The site's own rules still apply on top: a show with every episode watched is Co
 **Imported statuses are automatic,** so watching updates them as usual. An imported On hold or Dropped stays until you next watch or mark an episode of that show.
 
 **Limits.** My shows and history hold up to 5,000 titles through an import. If a list is longer, the summary says how many won't fit and names them; shows being watched go in first and plans last. Files can be 10 MB, or 40 MB unpacked, and one with a DOCTYPE is refused. Scores, notes and tags are never stored.
+
+## Accounts
+
+Profile drawer → Account, or Log in at the top. A username and password, no email. An account carries a sync code (next section) from browser to browser, so shows, statuses and history are the same everywhere. Settings, searches and "Not interested" stay on each device. The code is `account.js`, `public/src/js/account.js` and `public/src/js/accountpanel.js`; the tables are in `migrations/0003_accounts.sql`.
+
+- **Signing up** puts everything on the device into the account. If the device already syncs with a code, the account takes over that code, and other devices using it carry on. **Logging in** combines the device with the account.
+- **Staying logged in.** The server sets an HttpOnly cookie for 400 days and renews it about once a day when the site is opened. If the browser clears localStorage but not cookies, the site restores everything on opening. Nothing is uploaded before the account's copy has been read. Clearing cookies too, or a private window, means logging in again.
+- **Forgotten password.** The recovery code shown at sign-up sets a new one. Without both, nobody can get the account back.
+- **Changing the password, using the recovery code and "Log out all other devices"** move the data to a new sync code and end every other session, so old codes stop working too. Each gives a new recovery code. Shows already on the other devices stay there.
+- **Logging out** asks whether to keep or remove the shows on that device. They are only removed once everything has been uploaded.
+- Accounts not used for 400 days are deleted.
+
+**What the server has.** The browser turns the password into two values (PBKDF2-SHA-256, 600,000 rounds, salted with the username, then HKDF). One is sent and stored as a salted hash. The other is a key that never leaves the browser. The sync code is stored encrypted three ways: with that key, with one from the recovery code, and for each session with one from the token in its cookie, of which only a hash is stored. So the database alone can't open anything; someone who had it would have to guess passwords. It does show usernames, when they were last used and how many browsers are logged in. The running Worker does receive the token on each visit, so whoever controls the Worker's code could unlock an account when its owner visits.
+
+**Limits.** Wrong guesses per 15 minutes: 6 for one name from one address, 20 from one address, 40 for one name. They are counted in D1 under hashes salted anew each day, never as addresses or names. Someone with many addresses can use up the last one; until it resets, logged-in browsers and the recovery code still work. New accounts: 10 a day per address, 300 in total.
+
+If the tables are missing, the panel says accounts aren't available and the rest works. Don't change `ROUNDS` or the salt in `public/src/js/account.js`: every existing password would stop working.
 
 ## Sync between devices
 
