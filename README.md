@@ -10,7 +10,7 @@ Pushing to `main` deploys automatically. The repository is connected in Cloudfla
 
 ### Cloudflare Pages
 
-`pages/` is a Cloudflare Pages project that puts the same site on `kuroverse.pages.dev`. Pages can't run rooms or the notification timer, so it serves the files and passes `/api/*` to the Worker. The Worker has to stay deployed. Both deploy on a push to `main` and use the same database, so accounts work on either address.
+`pages/` is a Cloudflare Pages project that puts the same site on `kuroverse.pages.dev`. Pages can't run rooms or the notification timer, so it serves the files and passes `/api/*` to the Worker. The Worker has to stay deployed. Both deploy on a push to `main` and use the same database, and the Worker has no public address of its own (`workers_dev` in `wrangler.jsonc`).
 
 Settings of the Pages project: name `kuroverse`, production branch `main`, no framework, root directory `pages`, build command `rm -rf dist && cp -r ../public dist`, output directory `dist`. The link to the Worker is in `pages/wrangler.jsonc`.
 
