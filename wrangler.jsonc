@@ -18,5 +18,8 @@
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // Notifications for new episodes. To turn them off for everyone: see "Turning notifications off" in README.md.
+  "vars": { "PUSH": "on" },
+  "triggers": { "crons": ["* * * * *"] }
 }

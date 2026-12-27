@@ -1,4 +1,5 @@
 import { Room, handleRoom } from './rooms.js';
+import { handlePush, runPush } from './push.js';
 
 export { Room };
 
@@ -168,6 +169,7 @@ export default {
 
     if (url.pathname === '/api/sync') return handleSync(request, env, ctx, url);
     if (url.pathname === '/api/room') return handleRoom(request, env, url, allow);
+    if (url.pathname === '/api/push' || url.pathname === '/api/push/test') return handlePush(request, env, url, { allow, readBody });
 
     if (url.pathname.startsWith('/api/')) {
       if (request.method === 'OPTIONS') {
@@ -183,4 +185,7 @@ export default {
 
     return env.ASSETS.fetch(request);
   },
+
+  // Once a minute, for notifications. See push.js.
+  scheduled(event, env) { return runPush(env); },
 };
