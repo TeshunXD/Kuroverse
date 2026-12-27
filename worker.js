@@ -1,3 +1,7 @@
+import { Room, handleRoom } from './rooms.js';
+
+export { Room };
+
 const KUROTO = 'https://kuroto.vercel.app';
 
 const JSON_HEADERS = {
@@ -163,6 +167,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/sync') return handleSync(request, env, ctx, url);
+    if (url.pathname === '/api/room') return handleRoom(request, env, url, allow);
 
     if (url.pathname.startsWith('/api/')) {
       if (request.method === 'OPTIONS') {

@@ -245,7 +245,7 @@
 .kp-btn:hover:not(:disabled) { border-color: var(--text-3); background: var(--bg-4); }
 .kp-btn:active:not(:disabled) { transform: translateY(1px); }
 .kp-btn:disabled { opacity: .4; cursor: default; }
-.kp-btn-accent { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
+.kp .kp-btn-accent { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
 .kp-btn-accent:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .kp-btn-ghost { background: transparent; }
 
@@ -377,4 +377,93 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .kp *, .kp *::before, .kp *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+/* ---- watch together ---- */
+.kp-room-btn.on { color: var(--accent); }
+.kp-room-btn.on .material-symbols-rounded { font-variation-settings: 'FILL' 1; }
+.kp.in-room .kp-skip-pref { display: none; }
+
+.kp-room-panel {
+  position: absolute; top: 62px; right: 12px; z-index: 40; width: min(350px, calc(100vw - 24px)); max-height: calc(100dvh - 76px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; border-radius: 12px;
+  background: var(--bg-2); border: 1px solid var(--border-hover); box-shadow: var(--shadow-modal); font-size: 13px;
+}
+.kp-room-panel header { display: flex; align-items: center; justify-content: space-between; margin: -4px -8px -4px 0; }
+.kp-room-panel h3 { font-size: 15px; font-weight: 700; }
+.kp-room-panel p { color: var(--text-1); line-height: 1.55; }
+.kp-room-panel small { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.kp-room-panel form { display: flex; align-items: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
+.kp-room-panel form .kp-room-field { flex: 1; min-width: 0; }
+.kp-room-panel form .kp-btn, .kp-room-panel input { height: 38px; }
+.kp-room-field { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.kp-room-field > span { font-size: 12px; color: var(--text-2); }
+.kp-room-panel input, .room-form input {
+  width: 100%; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border-hover); background: var(--bg-1); color: var(--text-0); font: 400 13px var(--font);
+}
+.kp-room-panel input:focus-visible { outline: none; border-color: var(--accent); }
+.kp-room-panel .kp-seg button { padding: 8px 12px; letter-spacing: 0; }
+.kp-room-panel .kp-seg button.on:disabled { opacity: .75; }
+.kp-room-code { color: var(--accent); letter-spacing: .06em; white-space: nowrap; user-select: all; }
+.kp-room-err { display: flex; gap: 8px; }
+.kp-room-err .material-symbols-rounded { font-size: 18px; color: var(--hot); }
+
+.kp-room { border-bottom: 1px solid var(--border); padding: 10px 16px; font-size: 13px; }
+.kp-room-row { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.kp-room-people { flex: 1 1 260px; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; list-style: none; }
+.kp-room-people:has(li:nth-child(4)) { flex-basis: 100%; }
+.kp-room-people li { display: flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 11px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--border); white-space: nowrap; }
+.kp-room-people bdi { font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 24ch; }
+.kp-room-people em { font-style: normal; font-size: 11px; color: var(--accent); }
+.kp-room-people small { font-size: 11px; color: var(--text-2); }
+.kp-room-people i { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--gold); }
+.kp-room-people .is-good i { background: var(--green); }
+.kp-room-people .is-bad i { background: var(--hot); }
+.kp-room-people .is-busy i { animation: kp-pulse 1.2s ease-in-out infinite; }
+.kp-room-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kp-room-emo { display: flex; gap: 2px; }
+.kp-room-emo button { width: 38px; height: 38px; display: grid; place-items: center; border: 0; background: none; border-radius: 8px; color: var(--text-1); cursor: pointer; transition: background .15s, color .15s, transform .1s; }
+.kp-room-emo button:hover { background: var(--bg-3); color: var(--accent); }
+.kp-room-emo button:active { transform: scale(.88); }
+.kp-room-info > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg-1); border: 1px solid var(--border-hover); }
+.kp-room-info > div > .material-symbols-rounded { font-size: 20px; color: var(--accent); }
+.kp-room-info p { flex: 1 1 300px; min-width: 0; line-height: 1.5; color: var(--text-1); overflow-wrap: anywhere; }
+.kp-room-info b { color: var(--text-0); }
+.kp-room-shift { display: inline-flex; align-items: center; gap: 8px; }
+.kp-room-shift output { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
+
+.kp-room-stage { position: absolute; inset: 0; z-index: 9; pointer-events: none; }
+.kp-room-notes { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: calc(100% - 28px); }
+.kp-room-notes div, .kp-room-wait span:not(.material-symbols-rounded) {
+  display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 7px 13px; border-radius: 999px; font-size: 13px;
+  background: rgba(10,10,12,.88); border: 1px solid var(--border-hover); color: var(--text-0);
+}
+.kp-room-notes div { animation: kp-rise .2s var(--ease); }
+.kp-room-notes div > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kp-room-stage .material-symbols-rounded { font-size: 18px; color: var(--accent); }
+.kp-room-stage .kp-btn .material-symbols-rounded { color: inherit; }
+.kp-room-wait { position: absolute; left: 0; right: 0; top: calc(50% + 52px); display: flex; justify-content: center; }
+.kp-room-wait button { pointer-events: auto; padding: 11px 18px; }
+.kp-room-reacts div { position: absolute; bottom: 16%; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: #fff; text-shadow: 0 1px 3px #000; animation: kp-float 2.5s ease-out forwards; }
+.kp-room-reacts div > span:last-child { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kp-room-reacts .material-symbols-rounded { font-size: 34px; font-variation-settings: 'FILL' 1; }
+@keyframes kp-float { 0% { opacity: 0; transform: translateY(20px) scale(.6); } 15% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-140px); } }
+
+.room-form { display: flex; gap: 8px; justify-content: center; max-width: 340px; margin: 0 auto; }
+.room-form input { height: 40px; border-radius: 999px; padding: 0 16px; }
+
+@media (max-width: 600px) {
+  .kp-room { padding: 10px 12px; }
+  .kp-room-acts { width: 100%; flex-wrap: nowrap; gap: 6px; }
+  .kp-room-emo { flex: 1; gap: 0; }
+  .kp-room-acts .kp-btn { padding: 9px 11px; }
+  .kp-room-acts .kp-btn .material-symbols-rounded { display: none; }
+  .kp-room-notes div { font-size: 12px; }
+  /* The controls fill the lower half of a small video, so ask at the top and move the notices down. */
+  .kp-room-wait { top: 12px; }
+  .kp-room-stage:has(.kp-room-wait > *) .kp-room-notes { top: 64px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The site's rule for reduced motion ends animations at once, which would hide these from the start. */
+  .kp .kp-room-reacts div { animation: none; }
 }

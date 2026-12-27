@@ -4,7 +4,7 @@ Anime browsing and streaming site. Catalog data comes from the public AniList AP
 
 ## How it's served
 
-A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)). Every other `/api/*` path returns 404.
+A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)) and runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)). Every other `/api/*` path returns 404.
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
@@ -14,7 +14,7 @@ Home (featured deck, continue watching, new episodes for you, newly released, tr
 
 ## Smart tracking
 
-Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync.
+Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync or are in a room.
 
 - **My shows and watch status.** Every show you add or start has a status: Watching, Planned, Completed, On hold or Dropped. Change it from the show's page, filter by it in Library → My shows. Adding a show makes it Planned, starting it makes it Watching, and finishing the last episode makes it Completed. A status you pick yourself stays until you change it or choose "Update automatically" in the same menu.
 - **New episodes.** Home shows a row of shows with released episodes you haven't watched; each poster plays the next one. The number on Home in the navigation is how many shows that is. Release data comes from AniList, up to 200 shows per request, and is reused for 15 minutes (a day for shows that have finished airing).
@@ -31,6 +31,7 @@ Everything here is kept in the browser's localStorage. There are no accounts, an
 | `kv_progress` | Watch history: up to 5,000 titles, of which the 500 most recent can have a position per episode. The oldest go first |
 | `kv_player`, `kv_settings`, `kv_searches` | Player defaults, appearance, recent searches |
 | `kv_sync`, `kv_syncdoc` | Only with sync: this device's code and last result, and the record of when each thing changed. Not in backups |
+| `kv_room_name` | Your name in rooms, if you gave one. Not in backups. The room you are in is in sessionStorage as `kv_room` |
 | `kv_trackcache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
 
 ## Importing a list
@@ -84,6 +85,41 @@ Sync needs a Cloudflare D1 database. The live site already has one, and its id i
 
 If the database or its tables are missing, the rest of the site works as usual and sync says it isn't available.
 
+## Watch together
+
+In the player, press the people button at the top and choose Start a room, then send the link or the code. Whoever opens it gets the same episode at the same moment. No account is needed, and a name is optional. Up to 8 people fit in a room.
+
+**What is shared.** The episode, play, pause and jumps. Everyone can control playback, or the host can set "Only the host". If the host leaves, whoever has been there longest takes over; if their connection just drops, they have 30 seconds to come back first. A new episode starts once everyone has loaded it, or after 15 seconds. Auto next follows the host. Speed stays at normal and auto skip is off while in a room; Skip intro still works and moves everyone. Leaving keeps your video playing. Progress and sync work as usual.
+
+**How well each source follows**
+
+| Source | In a room |
+| --- | --- |
+| Direct HLS streams | Small differences are closed by playing up to 6% faster or slower, more than 1.5 seconds by a jump |
+| MegaPlay | It has no speed control, so it jumps, and only when it is more than 2.5 seconds off. Shown as "About in time" |
+| VidNest and other plain embeds | Can't follow. The player says so and offers to try a source that can |
+
+If your browser doesn't let video start by itself, the player asks for one tap. If your phone pauses the video, the others keep watching and you can catch up. If the connection drops, the video plays on and the player rejoins by itself.
+
+**Different versions.** Sources can differ in length or in when the intro starts. The room goes by time from the start and doesn't try to match scenes. If your version is at least 4 seconds longer or shorter than the host's, or its intro starts at least 3 seconds apart, the player says so and lets you shift your own video by a second at a time.
+
+**How it works.** `rooms.js` keeps one line of state per room: the episode, playing or not, and the position at a moment on the server's clock. `public/src/js/together.js` measures its distance from that clock, works out where the video should be and steers the player there through `Player.remote`. Steering never sends anything to the room. Only what someone presses does, so a correction can't be mistaken for a press. When two people press at once, the order in which the server gets them decides. While everyone just watches, the only traffic is a ping every 40 seconds, answered without waking the room, and a clock check every 20 minutes.
+
+**Privacy and limits.** A room holds the show, the episode, the position, and each person's name and status, never the source or stream address. The code has 50 random bits. It sits after the `#` in the link and travels in a WebSocket header, not in the address, so it stays out of ordinary request logs; logging that records request headers would include it. Rooms end after 12 hours, or 10 minutes after the last person left, and are then deleted. Per address, counted in memory and never stored: 20 new rooms an hour, 40 connections a minute, 10 wrong codes in 10 minutes. Messages are limited to 512 characters and about two a second per person.
+
+**Free plan.** Each room is a Durable Object. The free plan allows 100,000 Durable Object requests a day (20 WebSocket messages count as one), 13,000 GB-seconds and 100,000 rows written. A two-hour film takes about 25 requests with 2 people and 70 with 6, so about 4,000 or 1,400 films a day. That counts on Cloudflare not charging for idle rooms, as its documentation says. If each message were charged for the 10 seconds until the room sleeps, it would be about 400 or 170. Past the limit, rooms say they aren't available until midnight UTC and the rest of the site carries on.
+
+### Setup
+
+Nothing to do by hand. `wrangler.jsonc` has the binding and the migration, and `npx wrangler deploy`, Cloudflare's default deploy command, creates everything on the next push to `main`. If the deploy command was changed to `npx wrangler versions upload`, change it back, because that one doesn't apply migrations.
+
+### Turning rooms off
+
+Once a deploy with rooms is live, Cloudflare can't roll back to a version from before it, and simply reverting the code will probably fail to deploy, because the `Room` class would be missing.
+
+- **To turn rooms off:** delete only the `durable_objects` block in `wrangler.jsonc` and push. Keep `migrations`, `rooms.js` and its lines in `worker.js`. Rooms then say they aren't available; everything else works. Put the block back to turn them on again.
+- **To remove them for good:** also remove the `Room` class and its export, and add `{ "tag": "v2", "deleted_classes": ["Room"] }` after the `v1` entry in `migrations`. This deletes all rooms.
+
 ## Installing it as an app
 
 Phones: open the site and choose Install app (Android) or Share → Add to Home Screen (iPhone). Desktop Chrome and Edge show an install icon in the address bar.
@@ -108,4 +144,4 @@ npx wrangler d1 migrations apply kuroverse-sync --local   # once, for sync
 npx wrangler dev
 ```
 
-This uses a D1 database on your own machine, never the real one.
+This uses a D1 database and rooms on your own machine, never the real ones.

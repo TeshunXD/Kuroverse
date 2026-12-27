@@ -13,5 +13,10 @@
       "database_id": "c4135a2c-4f62-4e3c-95e1-12125f0bcf93",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
+  // Watch together. Keep "migrations" as it is even when turning rooms off: see "Turning rooms off" in README.md.
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
 }

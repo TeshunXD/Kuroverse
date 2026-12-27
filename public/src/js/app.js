@@ -822,6 +822,7 @@ router.on('/library', (p, q, t) => renderLibrary({ tab: 'continue' }, q, t));
 router.on('/library/:tab', renderLibrary);
 router.on('/watchlist', () => router.go('/library/watchlist'));
 router.on('/anime/:id', renderDetail);
+router.on('/room', Together.page);
 router.on('*', renderNotFound);
 
 router.init();
@@ -830,3 +831,4 @@ Track.updateBadge();
 Stars.sync();
 router.resolve();
 openSyncLink();
+Together.begin();

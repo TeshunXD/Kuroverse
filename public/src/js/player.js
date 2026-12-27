@@ -43,13 +43,16 @@ const Player = (() => {
     subTracks: [], subIdx: -1, cues: [], subsVisible: true, subDelay: 0, subKey: '',
     embedTime: null, lastSave: 0, timers: {}, waiters: new Set(),
     menu: null, epFilter: '', epRange: -1, scrub: null, raf: 0, lastSec: -1,
-    applyingPrefs: false, pointerType: 'mouse', clickTimer: 0, lastTap: 0,
+    applyingPrefs: false, blocked: false, failed: false, follow: false, pointerType: 'mouse', clickTimer: 0, lastTap: 0,
   };
   const el = {};
   const nativeChecks = new Map();
   const subCache = new Map();
   const epCache = new Map();
   let built = false;
+  // Watch together (together.js) while in a room, else null. Its methods see what the user does first and return
+  // true when they took care of it. What the room itself does goes through `remote`, which never calls them.
+  let room = null;
 
   // ---------- helpers ----------
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -103,6 +106,7 @@ const Player = (() => {
           <div class="kp-title" data-ref="title"></div>
           <div class="kp-subtitle" data-ref="subtitle"></div>
         </div>
+        <button class="kp-icon kp-room-btn" data-room="panel" title="Watch together" aria-label="Watch together" aria-haspopup="dialog" aria-expanded="false">${ic('group')}</button>
         <div class="kp-seg" data-ref="langSeg" role="group" aria-label="Audio language">
           <button data-lang="sub">SUB</button><button data-lang="dub">DUB</button>
         </div>
@@ -126,6 +130,7 @@ const Player = (() => {
                 <button class="kp-btn" data-act="cancelNext">Cancel</button>
               </div>
             </div>
+            <div class="kp-room-stage" id="roomStage"></div>
             <div class="kp-controls" data-ref="controls">
               <div class="kp-progress" data-ref="progress">
                 <div class="kp-track">
@@ -184,6 +189,7 @@ const Player = (() => {
               </div>
             </div>
           </div>
+          <section class="kp-room" id="roomBar" aria-label="Watch together" hidden></section>
           <div class="kp-bar">
             <div class="kp-bar-nav">
               <button class="kp-btn" data-act="prev" data-ref="prevEp">${ic('skip_previous')}<span>Prev</span></button>
@@ -211,6 +217,7 @@ const Player = (() => {
           <div class="kp-ep-list" data-ref="epList"></div>
         </aside>
       </div>
+      <div class="kp-room-panel" id="roomPanel" role="dialog" aria-label="Watch together" hidden></div>
     </div>`;
     overlay.querySelectorAll('[data-ref]').forEach(n => { el[n.dataset.ref] = n; });
     el.overlay = overlay;
@@ -222,6 +229,7 @@ const Player = (() => {
     build();
     animeId = Number(animeId);
     ep = Number(ep) || 1;
+    if (room?.launch(animeId, ep)) return;
     saveProgressNow();
     const tok = ++S.token;
     const newAnime = S.animeId !== animeId;
@@ -287,6 +295,7 @@ const Player = (() => {
     if (tok !== S.token) return;
     S.servers = buildServers(data);
     if (!S.servers.length) {
+      S.failed = true;
       renderServers();
       setStatus('error', `No servers for episode ${ep}`,
         data ? "The streaming API didn't return any sources for this episode." : "Couldn't reach the streaming API. Check your connection and retry.",
@@ -391,6 +400,7 @@ const Player = (() => {
   function ordered(lang) {
     const pref = (Store.prefs.preferred[lang] || '').toLowerCase();
     const rank = s => {
+      if (S.follow && room && !canFollow(s)) return 50;
       if (pref && s.name.toLowerCase() === pref && s.health !== 'dead') return -1;
       if (s.kind === 'native') return 0;
       const name = s.name.toLowerCase();
@@ -509,6 +519,7 @@ const Player = (() => {
   }
 
   function play(server, opts = {}) {
+    if (room) opts = { startAt: room.startAt(opts.startAt || 0) };
     teardownPlayback();
     hideNextCard();
     S.current = server;
@@ -607,6 +618,7 @@ const Player = (() => {
     el.root.classList.toggle('has-marks', !!(S.marks.intro || S.marks.outro));
     S.embedReady = false;
     S.embedMuted = false;
+    S.embedMoved = false;
     S.embedPaused = false;
     S.pendingSeek = s.bridge && S.startAt > 5 ? S.startAt : 0;
     setStatus('loading', `Loading episode ${S.ep}`, '');
@@ -622,11 +634,18 @@ const Player = (() => {
   }
 
   function tryPlay(ptok) {
+    if (room?.waiting()) return;
+    playVideo(ptok);
+  }
+
+  function playVideo(ptok) {
+    S.blocked = false;
     const p = el.video.play();
     if (p && p.catch) {
       p.catch(err => {
         if (ptok !== S.playToken) return;
         if (err && err.name === 'NotAllowedError') {
+          S.blocked = true;
           if (S.started) setStatus(null);
           el.root.classList.add('is-paused');
         }
@@ -653,6 +672,7 @@ const Player = (() => {
 
   function allFailed() {
     S.current = null;
+    S.failed = true;
     renderServers();
     const other = S.lang === 'sub' ? 'dub' : 'sub';
     const actions = [{ act: 'retry', label: 'Try again', primary: true }];
@@ -665,6 +685,7 @@ const Player = (() => {
 
   function teardownPlayback() {
     S.playToken++;
+    S.failed = S.blocked = false;
     ['startup', 'stall', 'resume', 'tapthrough'].forEach(clearTimer);
     if (S.hls) {
       try { S.hls.destroy(); } catch {}
@@ -715,6 +736,7 @@ const Player = (() => {
       if (s.health === 'failed' || s.health === 'dead') { s.health = 'unknown'; s.reason = ''; }
     }
     const at = currentTime() || S.startAt;
+    if (manual) S.follow = false;
     if (s.lang !== S.lang) {
       S.lang = s.lang;
       Store.setPref('lang', s.lang);
@@ -941,12 +963,13 @@ const Player = (() => {
     S.applyingPrefs = true;
     v.volume = Math.min(1, Math.max(0, +p.volume || 0));
     v.muted = !!p.muted;
-    v.defaultPlaybackRate = v.playbackRate = RATES.includes(p.rate) ? p.rate : 1;
+    v.defaultPlaybackRate = v.playbackRate = !room && RATES.includes(p.rate) ? p.rate : 1;
     renderVolume();
     setTimeout(() => { S.applyingPrefs = false; }, 0);
   }
 
   function setRate(r) {
+    if (room) { toast('Speed stays at normal while you watch together'); return; }
     el.video.defaultPlaybackRate = el.video.playbackRate = r;
     Store.setPref('rate', r);
     flash('speed', `${r}x`);
@@ -983,7 +1006,7 @@ const Player = (() => {
     saveProgressNow(true);
     renderEpisodes();
     const next = adjacentEp(1);
-    if (next == null || !Store.prefs.autoNext) { showUI(); return; }
+    if (next == null || !Store.prefs.autoNext || room?.waiting()) { showUI(); return; }
     showNextCard(next);
   }
 
@@ -998,7 +1021,7 @@ const Player = (() => {
     S.timers.next = setInterval(() => {
       left--;
       el.nextCount.textContent = `(${left})`;
-      if (left <= 0) { hideNextCard(); launch(S.animeId, next); }
+      if (left <= 0) { hideNextCard(); if (!room?.autoNext(next)) launch(S.animeId, next); }
     }, 1000);
   }
 
@@ -1195,10 +1218,10 @@ const Player = (() => {
     const { intro, outro } = S.marks;
     let target = null, text = '';
     if (intro && t >= intro.start && t < intro.end - lead) {
-      if (Store.prefs.autoSkipIntro && !S.skipped.intro) { S.skipped.intro = true; seekTo(intro.end); flash('fast_forward', 'Skipped intro'); return; }
+      if (Store.prefs.autoSkipIntro && !S.skipped.intro && !room) { S.skipped.intro = true; seekTo(intro.end); flash('fast_forward', 'Skipped intro'); return; }
       target = intro.end; text = 'Skip intro';
     } else if (outro && t >= outro.start && t < outro.end - lead) {
-      if (Store.prefs.autoSkipOutro && !S.skipped.outro) { S.skipped.outro = true; seekTo(outro.end); flash('fast_forward', 'Skipped outro'); return; }
+      if (Store.prefs.autoSkipOutro && !S.skipped.outro && !room) { S.skipped.outro = true; seekTo(outro.end); flash('fast_forward', 'Skipped outro'); return; }
       target = outro.end; text = 'Skip outro';
     }
     S.skipTarget = target;
@@ -1283,7 +1306,7 @@ const Player = (() => {
            <button class="kp-mi" data-delay="reset"><span>Reset</span></button>`;
         break;
       case 'speed':
-        html = head('Speed') + RATES.map(r => opt(`data-rate="${r}"`, r === 1 ? 'Normal' : `${r}x`, el.video.playbackRate === r)).join('');
+        html = head('Speed') + RATES.map(r => opt(`data-rate="${r}"`, r === 1 ? 'Normal' : `${r}x`, room ? r === 1 : el.video.playbackRate === r)).join('');
         break;
       default:
         html = (S.hls && S.hls.levels.length ? row('data-menu="quality"', 'Quality', qualityLabel()) : '') +
@@ -1291,7 +1314,7 @@ const Player = (() => {
           (S.subTracks.length ? row('data-menu="subs"', 'Subtitles', subLabel) : '') +
           (S.subTracks.length ? row('data-menu="size"', 'Subtitle style', SUB_SIZES.find(([k]) => k === Store.prefs.subSize)?.[1] || 'Medium') : '') +
           (S.subTracks.length ? row('data-menu="timing"', 'Subtitle timing', `${S.subDelay > 0 ? '+' : ''}${S.subDelay.toFixed(1)}s`) : '') +
-          row('data-menu="speed"', 'Speed', el.video.playbackRate === 1 ? 'Normal' : `${el.video.playbackRate}x`);
+          row('data-menu="speed"', 'Speed', room || el.video.playbackRate === 1 ? 'Normal' : `${el.video.playbackRate}x`);
     }
     el.menu.innerHTML = html;
   }
@@ -1369,16 +1392,21 @@ const Player = (() => {
     flash(el.video.muted ? 'volume_off' : 'volume_up');
   }
 
+  function toggleEmbed(paused) {
+    sendEmbed({ cmd: 'PLAY_TOGGLE' });
+    // The host only reports time while playing, so track the state we asked for.
+    S.embedPaused = paused;
+    S.embedToggledAt = Date.now();
+    if (!S.embedPaused) S.embedTick = Date.now();
+    if (S.embedPaused) saveProgressNow(); else watchStart();
+    renderPlayState();
+  }
+
   function togglePlay() {
+    if (room?.toggle()) return;
     if (bridged()) {
-      sendEmbed({ cmd: 'PLAY_TOGGLE' });
-      // The host only reports time while playing, so track the state we asked for.
-      S.embedPaused = !embedPaused();
-      S.embedToggledAt = Date.now();
-      if (!S.embedPaused) S.embedTick = Date.now();
+      toggleEmbed(!embedPaused());
       flash(S.embedPaused ? 'pause' : 'play_arrow');
-      if (S.embedPaused) saveProgressNow(); else watchStart();
-      renderPlayState();
       showUI();
       return;
     }
@@ -1388,6 +1416,10 @@ const Player = (() => {
   }
 
   function seekTo(t) {
+    if (!room?.seek(t)) moveTo(t);
+  }
+
+  function moveTo(t) {
     if (bridged()) { sendEmbed({ cmd: 'SEEK', value: Math.max(0, t) }); S.ended = false; return; }
     const v = el.video, d = v.duration;
     if (!Number.isFinite(d)) return;
@@ -1396,6 +1428,7 @@ const Player = (() => {
   }
 
   function seekBy(dt) {
+    if (room?.seekBy(dt)) return;
     if (bridged()) {
       sendEmbed({ cmd: 'SEEK', value: dt, skip: true });
       flash(dt < 0 ? 'fast_rewind' : 'fast_forward', `${dt > 0 ? '+' : ''}${dt}s`);
@@ -1480,8 +1513,8 @@ const Player = (() => {
         artwork: cover ? [{ src: cover, sizes: '460x650', type: 'image/jpeg' }] : [],
       });
       const handlers = {
-        play: () => { if (bridged()) { if (embedPaused()) togglePlay(); } else tryPlay(S.playToken); },
-        pause: () => { if (bridged()) { if (!embedPaused()) togglePlay(); } else el.video.pause(); },
+        play: () => { if (room || bridged()) { if (mediaPaused()) togglePlay(); } else tryPlay(S.playToken); },
+        pause: () => { if (room || bridged()) { if (!mediaPaused()) togglePlay(); } else el.video.pause(); },
         seekbackward: () => seekBy(-10),
         seekforward: () => seekBy(10),
         seekto: d => { if (d.seekTime != null) seekTo(d.seekTime); },
@@ -1517,7 +1550,7 @@ const Player = (() => {
 
     el.stage.addEventListener('pointerdown', e => { S.pointerType = e.pointerType || 'mouse'; }, true);
     el.stage.addEventListener('click', e => {
-      if ((S.mode !== 'native' && !linked()) || e.target.closest('.kp-controls, .kp-menu, .kp-skip, .kp-next, .kp-resume, .kp-status, .kp-bigplay, .kp-keys')) return;
+      if ((S.mode !== 'native' && !linked()) || e.target.closest('.kp-controls, .kp-menu, .kp-skip, .kp-next, .kp-resume, .kp-status, .kp-bigplay, .kp-keys, .kp-room-stage')) return;
       if (S.menu) { closeMenu(); return; }
       if (S.pointerType === 'touch') {
         const now = Date.now();
@@ -1532,7 +1565,7 @@ const Player = (() => {
       S.clickTimer = setTimeout(togglePlay, 220);
     });
     el.stage.addEventListener('dblclick', e => {
-      if (S.pointerType === 'touch' || e.target.closest('.kp-controls, .kp-menu, .kp-status, .kp-next, .kp-keys')) return;
+      if (S.pointerType === 'touch' || e.target.closest('.kp-controls, .kp-menu, .kp-status, .kp-next, .kp-keys, .kp-room-stage')) return;
       clearTimeout(S.clickTimer);
       toggleFullscreen();
     });
@@ -1705,7 +1738,7 @@ const Player = (() => {
         const at = S.pendingSeek;
         S.pendingSeek = 0;
         sendEmbed({ cmd: 'SEEK', value: at });
-        showResume(at);
+        if (!room) showResume(at);
       }
       return;
     }
@@ -1716,7 +1749,7 @@ const Player = (() => {
       S.embedTime = { t, d: dur };
       if (ev === 'time') {
         const moved = prevT && Math.abs(t - prevT.t) > 0.2;
-        if (moved) { S.embedTick = Date.now(); el.root.classList.remove('needs-tap'); }
+        if (moved) { S.embedMoved = true; S.embedTick = Date.now(); el.root.classList.remove('needs-tap'); }
         if (moved && Date.now() - (S.embedToggledAt || 0) > 1500) S.embedPaused = false;
         embedStarted();
         if (linked()) updateSkip();
@@ -1783,7 +1816,61 @@ const Player = (() => {
     if (handled) e.preventDefault();
   }
 
-  return { launch, close, escape, isOpen: () => S.open };
+  // ---------- watch together ----------
+  const canFollow = s => s.kind === 'native' || !!s.bridge;
+
+  const remote = {
+    // A room, or null when leaving one. The video carries on either way.
+    join(r) {
+      if (r) build();
+      if (!!r !== !!room) S.follow = false;
+      room = r;
+      el.root?.classList.toggle('in-room', !!r);
+      if (S.mode === 'native') applyMediaPrefs();
+      refreshMenu();
+      return S.open ? { id: S.animeId, ep: S.ep } : null;
+    },
+    look() {
+      if (!S.open) return { open: false };
+      const v = el.video, native = S.mode === 'native', now = Date.now();
+      const since = now - (S.embedTick || 0);
+      return {
+        open: S.open, id: S.animeId, ep: S.ep, mode: native ? 'native' : linked() ? 'linked' : S.mode === 'embed' && !S.current?.bridge ? 'embed' : null,
+        started: S.started, failed: S.failed, blocked: !!S.blocked, source: S.current?.label || '',
+        // MegaPlay reports its position a few times a second, so fill in the time since the last report.
+        time: native ? v.currentTime : (S.embedTime?.t || 0) + (linked() && S.embedTime && !S.embedPaused && since < 1500 ? since / 1000 : 0),
+        dur: Number.isFinite(mediaDur()) ? mediaDur() : 0,
+        paused: native ? v.paused : S.embedPaused,
+        busy: native ? v.seeking || v.readyState < 3 : since > 2000 || !S.embedMoved,
+        settled: native || now - (S.embedToggledAt || 0) > 2000,
+        ended: native ? v.ended : S.ended, intro: S.marks.intro ? S.marks.intro.start : -1,
+      };
+    },
+    launch,
+    play() { if (bridged()) toggleEmbed(false); else if (S.mode === 'native') playVideo(S.playToken); },
+    pause() { if (bridged()) toggleEmbed(true); else if (S.mode === 'native') el.video.pause(); },
+    seek(t) {
+      if (S.ended) hideNextCard();
+      moveTo(t);
+      if (bridged() && S.embedTime) S.embedTime = { t, d: S.embedTime.d };
+    },
+    rate(r) { if (S.mode === 'native' && el.video.playbackRate !== r) el.video.playbackRate = r; },
+    // Let taps reach the frame, for browsers that only start video from a tap inside it.
+    letTap() { if (linked()) el.root.classList.add('needs-tap'); },
+    // Put sources that can follow a room first, and move to one. False when this episode has none.
+    follow() {
+      const s = S.servers.filter(x => x.lang === S.lang && x !== S.current && canFollow(x) && x.health !== 'dead')
+        .sort((a, b) => (a.health === 'failed') - (b.health === 'failed') || !!a.bridge - !!b.bridge)[0];
+      if (!s) return false;
+      if (s.health === 'failed') { s.health = 'unknown'; s.reason = ''; }
+      switchServer(s, false);
+      S.follow = true;
+      return true;
+    },
+    flash, showUI,
+  };
+
+  return { launch, close, escape, isOpen: () => S.open, remote };
 })();
 
 window.Player = Player;
