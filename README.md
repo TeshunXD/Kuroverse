@@ -4,17 +4,17 @@ Anime browsing and streaming site. Catalog data comes from the public AniList AP
 
 ## How it's served
 
-A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)) and runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)). Every other `/api/*` path returns 404.
+A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)), runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)) and sends notifications for new episodes (`push.js`, `/api/push`, see [New episode notifications](#new-episode-notifications)). Every other `/api/*` path returns 404.
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
 ## Pages
 
-Home (featured deck, continue watching, new episodes for you, newly released, picked for you, trending, this season, because you finished a show, next season), For you (more suggestions, and what you turned down), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, list import, sync and backups.
+Home (featured deck, continue watching, new episodes for you, newly released, picked for you, trending, this season, because you finished a show, next season), For you (more suggestions, and what you turned down), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, notifications, list import, sync and backups.
 
 ## Smart tracking
 
-Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync or are in a room.
+Everything here is kept in the browser's localStorage. There are no accounts, and nothing is stored on a server unless you turn on sync or notifications, or are in a room.
 
 - **My shows and watch status.** Every show you add or start has a status: Watching, Planned, Completed, On hold or Dropped. Change it from the show's page, filter by it in Library → My shows. Adding a show makes it Planned, starting it makes it Watching, and finishing the last episode makes it Completed. A status you pick yourself stays until you change it or choose "Update automatically" in the same menu.
 - **New episodes.** Home shows a row of shows with released episodes you haven't watched; each poster plays the next one. The number on Home in the navigation is how many shows that is. Release data comes from AniList, up to 200 shows per request, and is reused for 15 minutes (a day for shows that have finished airing).
@@ -32,6 +32,7 @@ Everything here is kept in the browser's localStorage. There are no accounts, an
 | `kv_player`, `kv_settings`, `kv_searches` | Player defaults, appearance, recent searches |
 | `kv_sync`, `kv_syncdoc` | Only with sync: this device's code and last result, and the record of when each thing changed. Not in backups |
 | `kv_room_name` | Your name in rooms, if you gave one. Not in backups. The room you are in is in sessionStorage as `kv_room` |
+| `kv_push` | Notifications: on or off, this browser's push subscription, and that Home has asked about them. Not in backups or sync. A copy for the service worker, with the shows' titles and how far you've watched, is in IndexedDB as `kuroverse` while they are on |
 | `kv_notinterested` | Titles you marked as not interested, up to 2,000. In backups, but not synced |
 | `kv_trackcache`, `kv_reccache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
 
@@ -114,10 +115,72 @@ Sync needs a Cloudflare D1 database. The live site already has one, and its id i
 
 1. Create a D1 database named `kuroverse-sync` (dashboard: Storage & Databases → D1, or `npx wrangler d1 create kuroverse-sync`).
 2. Put its id in `wrangler.jsonc` as `database_id`, replacing the one there.
-3. Create the tables: run `npx wrangler d1 migrations apply kuroverse-sync --remote`, or paste `migrations/0001_sync.sql` into the database's console.
+3. Create the tables: run `npx wrangler d1 migrations apply kuroverse-sync --remote`, or paste the files in `migrations/` into the database's console, in order.
 4. Push to `main`.
 
 If the database or its tables are missing, the rest of the site works as usual and sync says it isn't available.
+
+## New episode notifications
+
+Profile drawer → New episode notifications. A notification comes about half an hour after a new episode of a show you are watching airs, even when the site is closed. Home also offers this, once ever, to someone watching a show that is still airing. The browser's own question only opens after a click.
+
+- **Which shows.** Those marked Watching. "Planned shows too" adds planned ones that are airing or have new episodes. Each device has its own switch. At most 500 shows are sent per device, airing ones first.
+- **Keeping the list current.** The browser sends its list 5 seconds after a change and when the page is hidden, whether the change came from you, sync, an import or a backup. A change made on another device counts here only after the site has been opened here.
+- **Aired isn't the same as playable.** The time comes from AniList. Kuroto lists some sources even for episodes that haven't aired, so asking it wouldn't tell. The notification says the episode has aired and can take a few hours to be playable.
+- **Fewer interruptions.** Several episodes become one notification. One you have already watched on that device is shown without sound, because browsers require every message to show something. If you are looking at the site, a line on the page is shown instead (not in Safari, which doesn't allow that).
+- **Tapping it** opens the show's episodes in a tab that is already open, unless that tab is playing something.
+- **iPhone and iPad** need iOS 16.4 or later and the site added to the Home Screen. The panel lists the steps.
+
+### How it works
+
+`wrangler.jsonc` runs the Worker once a minute. Every 10 minutes it asks AniList what has aired, for all shows at once, so AniList isn't told who follows what (only ids of shows whose title it needs again are sent). In the other minutes it sends messages, up to 12 a run. Each browser has a marker for the last episode it was told about, and that moves before the message is sent. So nothing is announced twice, but if Cloudflare stops a run halfway, up to 6 messages are lost.
+
+- Episodes more than 48 hours old are never announced, nor any that aired before the device was added. After an outage each device gets one message for what it missed in that time.
+- If a push service is busy or down, the message is tried again up to 5 times, after as long as it asks for or 5 minutes, then twice as long each time. If it says a subscription has ended, the row is deleted.
+- If AniList refuses or is down, the next try waits as long as it asks for, or 2 minutes, doubling up to 2 hours.
+- The Worker only ever connects to the push services of Google, Mozilla, Apple and Microsoft, over https, and doesn't follow redirects. The list is `SERVICES` in `push.js`. A browser with another push service can't turn notifications on.
+
+### What the server stores
+
+Per device, one row in `push_device`: the push subscription (its address at the push service and the two keys that go with it), the AniList ids, the time it was added, the day it was last heard from, and counters for sending and limits. No names, titles, history, IP addresses or sync code. Turning notifications off deletes the row at once, or on the next visit if the server can't be reached. A row is also deleted when its subscription ends, or when the device hasn't opened the site for 180 days. Besides that there is a list of recently aired episodes, the same for everyone and kept for 60 days, one row of progress, and the site's key pair.
+
+Changing or deleting a row needs the subscription's own secret, which only that browser and this server have. Messages are encrypted for the browser (RFC 8291), so the push service can see when one is sent but not what it says.
+
+**The site's key pair** (VAPID, RFC 8292) is made by the Worker the first time it is needed and kept in D1, so there is no secret to set up. The private key is never in an answer or a log. The tradeoff: anyone who can read the database has it together with the subscriptions, and could send notifications to those devices. As a Worker secret it would be kept apart from them. To replace it, run `DELETE FROM push_key` in the database's console. Each browser subscribes again when it next reports in, which is at most a week later if the site is opened, and gets nothing until then. The contact given to push services is the site's address.
+
+### Limits
+
+| | |
+| --- | --- |
+| Devices | 2,000, and 300 new ones a day. After that, turning it on says no more can be added; the others carry on |
+| Shows per device | 500 |
+| Messages | About 11 a minute, 15,500 a day. An episode that 100 devices follow takes about 10 minutes, one that all 2,000 follow about 3 hours. What takes longer than 48 hours is dropped |
+| AniList | About 144 requests a day, plus one now and then for titles |
+| D1, nothing to send | About 13,000 rows read and 600 written a day |
+| D1, finding who follows an episode | One or two rows read per device and episode: up to 160,000 a day with 2,000 devices and 40 episodes |
+| D1, per message | About 8 rows read and 1.2 written: at most 130,000 read and 19,000 written a day |
+
+The free plan allows 5 million rows read and 100,000 written a day, shared with sync, and 5 scheduled triggers per account; this uses one. A scheduled run may use 10 ms of CPU. If the Worker's logs show "Exceeded CPU", set `CHUNKS` in `push.js` to 1, which halves the messages per minute. When D1's allowance is used up, notifications stop until midnight UTC, along with sync.
+
+Per address, counted in memory and never stored: 60 requests a minute, 5 test notifications a minute and 10 new devices an hour. A device can save 40 changes to its list a day.
+
+### Setting it up
+
+The tables are in `migrations/0002_push.sql`. Create them once:
+
+```
+npx wrangler d1 migrations apply kuroverse-sync --remote
+```
+
+or paste that file into the database's console. It can be done before or after deploying. Until then the panel says notifications aren't available, Home doesn't offer them, and everything else works.
+
+### Turning notifications off
+
+- **For everyone, for now:** set `"PUSH"` to `"off"` in `wrangler.jsonc` and push to `main`. Nothing is sent and nobody can turn them on. Devices can still delete their data. The tables stay, so `"on"` resumes, without announcing anything older than 48 hours.
+- **To stop the scheduled runs as well:** change `"crons"` to `[]`. Don't delete the `triggers` block, because Wrangler then leaves the old schedule running.
+- **To delete all of it:** after both, run `DROP TABLE push_device; DROP TABLE push_episode; DROP TABLE push_key; DROP TABLE push_state;` in the database's console. To have them back later, paste `migrations/0002_push.sql` there; the migrations command thinks it is done.
+
+Before going back to a version of the site from before notifications, set `"crons"` to `[]` and deploy that first. Otherwise the schedule keeps calling a Worker that has nothing to run, which does no harm but logs an error every minute.
 
 ## Watch together
 
@@ -158,7 +221,7 @@ Once a deploy with rooms is live, Cloudflare can't roll back to a version from b
 
 Phones: open the site and choose Install app (Android) or Share → Add to Home Screen (iPhone). Desktop Chrome and Edge show an install icon in the address bar.
 
-`public/sw.js` is the service worker. It does one thing: when a page can't load because there is no connection, it shows an offline page with your unwatched and upcoming episodes. It stores no site files and ignores `/api/*`, other sites and video, so a new deploy always reaches people on their next load. Keep it that way when editing it.
+`public/sw.js` is the service worker. When a page can't load because there is no connection, it shows an offline page with your unwatched and upcoming episodes. It also shows notifications. It stores no site files and ignores `/api/*`, other sites and video, so a new deploy always reaches people on their next load. Keep it that way when editing it.
 
 ## Player
 
@@ -174,8 +237,8 @@ Watch progress and player settings are saved in the browser's localStorage. Whil
 ## Local preview
 
 ```
-npx wrangler d1 migrations apply kuroverse-sync --local   # once, for sync
+npx wrangler d1 migrations apply kuroverse-sync --local   # once, for sync and notifications
 npx wrangler dev
 ```
 
-This uses a D1 database and rooms on your own machine, never the real ones.
+This uses a D1 database and rooms on your own machine, never the real ones. The scheduled run doesn't start by itself there; open `http://localhost:8787/cdn-cgi/handler/scheduled` to run it once.
