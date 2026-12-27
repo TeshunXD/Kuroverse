@@ -1,0 +1,8 @@
+{
+  // The Cloudflare Pages project behind kuroverse.pages.dev. See "Cloudflare Pages" in README.md.
+  // It serves a copy of ../public, and passes /api/* to the Worker in ../wrangler.jsonc, which has to stay deployed.
+  "name": "kuroverse",
+  "compatibility_date": "2024-12-01",
+  "pages_build_output_dir": "./dist",
+  "services": [{ "binding": "SITE", "service": "kuroverse" }]
+}

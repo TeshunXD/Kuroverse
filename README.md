@@ -8,6 +8,12 @@ A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxie
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
+### Cloudflare Pages
+
+`pages/` is a Cloudflare Pages project that puts the same site on `kuroverse.pages.dev`. Pages can't run rooms or the notification timer, so it serves the files and passes `/api/*` to the Worker. The Worker has to stay deployed. Both deploy on a push to `main` and use the same database, so accounts work on either address.
+
+Settings of the Pages project: name `kuroverse`, production branch `main`, no framework, root directory `pages`, build command `rm -rf dist && cp -r ../public dist`, output directory `dist`. The link to the Worker is in `pages/wrangler.jsonc`.
+
 ## Pages
 
 Home (featured deck, continue watching, new episodes for you, newly released, picked for you, trending, this season, because you finished a show, next season), For you (more suggestions, and what you turned down), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your account, local stats, accent color, starfield toggle, player defaults, notifications, list import, sync and backups.
