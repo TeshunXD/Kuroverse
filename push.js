@@ -1,27 +1,24 @@
 // Notifications for new episodes, sent to browsers while the site is closed (Web Push).
 //
-// Browsers register at /api/push with their push subscription and the AniList ids they follow. Once a
-// minute scheduled() calls runPush(), which asks AniList now and then what has aired, notes it in
-// push_episode, and works through the browsers that follow any of it, a few per run.
+// Browsers register at /api/push with their push subscription, the AniList ids they follow and when the
+// coming episodes of those air. They get the times from AniList themselves, which may refuse requests from
+// a Worker. Anyone can send anything, so what a browser sends only ever decides what that browser is told.
+// Once a minute scheduled() calls runPush(), which works through the browsers that have something due.
 //
 // The free plan gives a scheduled run 10 ms of CPU, and D1 is shared with sync. So a run does little, an
-// idle one reads four rows, and what doesn't fit waits for the next minute. Any failure here ends the run
-// quietly; nothing else on the site depends on it.
+// idle one reads a row or two, and what doesn't fit waits for the next minute. Any failure here ends the
+// run quietly; nothing else on the site depends on it.
 
-const ANILIST = 'https://graphql.anilist.co';
 const MAX_DEVICES = 2000;
 const NEW_PER_DAY = 300;             // new browsers a day, everyone together
 const EDITS_PER_DAY = 40;            // changes one browser may save a day
 const MAX_IDS = 500;
-const MAX_BODY = 16000;
+const MAX_TIMES = 600;               // episodes one browser may send
+const MAX_BODY = 32000;
 const KEEP_DAYS = 180;               // a browser not heard from for this long is removed
-const KEEP_EPISODES = 60 * 86400;    // seconds; long enough that a rescheduled episode isn't announced again
 const SETTLE = 30 * 60;              // seconds after its start time that an episode counts as aired
-const OVERLAP = 24 * 3600;           // seconds asked about again each time, for schedules corrected afterwards
 const MAX_AGE = 48 * 3600;           // seconds; older episodes are never announced, whatever happened
-const CHECK_EVERY = 10 * 60000;
-const PAGES = 6;                     // of 50 episodes; AniList lists 15 to 40 a day
-const LEASE = 3 * 60000;
+const MAX_AHEAD = 400 * 86400;       // seconds
 const CHUNK = 6;                     // sent at once; a Worker can wait for six connections
 const CHUNKS = 2;                    // per run
 const TIMEOUT = 10000;
@@ -29,6 +26,7 @@ const MAX_TRIES = 5;
 const TTL = 86400;                   // seconds a push service keeps a message for a device that is off
 const DAY = 86400000;
 
+const seconds = () => Math.floor(Date.now() / 1000);
 const today = () => Math.floor(Date.now() / DAY);
 const isInt = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
 const reply = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), {
@@ -99,7 +97,7 @@ async function loadKey(db, origin) {
 
 // One token per push service, used for half a day.
 async function authorization(key, aud) {
-  const now = Math.floor(Date.now() / 1000);
+  const now = seconds();
   let t = key.tokens.get(aud);
   if (!t || t.exp < now + 3600) {
     const exp = now + 12 * 3600, part = o => toB64(utf8(JSON.stringify(o)));
@@ -211,24 +209,23 @@ export async function handlePush(request, env, url, { allow, readBody }) {
     // PUT
     const ids = body.ids;
     if (!sub.p256dh || !Array.isArray(ids) || ids.length > MAX_IDS || !ids.every(id => isInt(id, 1, 999999999))) return reply({ error: 'bad request' }, 400);
+    const times = body.times === undefined ? null : readTimes(body.times);
+    if (times === false) return reply({ error: 'bad request' }, 400);
     // Not a point on the curve: nothing could ever be encrypted for it.
     try { await crypto.subtle.importKey('raw', fromB64(sub.p256dh), CURVE, false, []); } catch { return reply({ error: 'bad request' }, 400); }
     const list = ids.length ? `,${[...new Set(ids)].join()},` : ',';
     const refused = await save(db, sub, list, readKeys(body.old), () => allow('pn' + ip, 10, 3600000));
     if (refused) return refused === 'forbidden' ? reply({ error: refused }, 403) : refused === 'full' ? reply({ error: refused }, 503) : busy(3600);
-    return reply({ ok: true, ...await info(db, url.origin) });
+    // `times` tells the page whether these were kept. The rest works without them.
+    const kept = !!times && await saveTimes(db, sub, times).catch(() => false);
+    return reply({ ok: true, times: kept, ...await info(db, url.origin) });
   } catch {
     // Database missing its tables, over its daily allowance, or down.
     return reply({ error: 'unavailable' }, 503);
   }
 }
 
-// `checked` lets the page say so when airing times can't be read.
-async function info(db, origin) {
-  const key = await loadKey(db, origin);
-  const state = await db.prepare('SELECT checked FROM push_state WHERE id = 1').first();
-  return { key: key.public, checked: state.checked };
-}
+const info = async (db, origin) => ({ key: (await loadKey(db, origin)).public });
 
 // Store a browser's subscription and list. Returns why not, if not.
 async function save(db, sub, ids, old, mayAdd) {
@@ -253,47 +250,64 @@ async function save(db, sub, ids, old, mayAdd) {
   const counted = await db.prepare('UPDATE push_state SET added = CASE day WHEN ?1 THEN added + 1 ELSE 1 END, day = ?1 WHERE id = 1 AND (day <> ?1 OR added < ?2)').bind(day, NEW_PER_DAY).run();
   if (!counted.meta.changes) return 'full';
   await db.prepare('INSERT INTO push_device (endpoint, p256dh, auth, ids, made, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (endpoint) DO NOTHING')
-    .bind(sub.endpoint, sub.p256dh, sub.auth, ids, Math.floor(Date.now() / 1000), day).run();
+    .bind(sub.endpoint, sub.p256dh, sub.auth, ids, seconds(), day).run();
   return null;
 }
 
-/* ---------- AniList ---------- */
-// Titles are kept in this instance's memory only, never stored.
-const titles = new Map();
-function remember(media) {
-  if (!isInt(media?.id, 1, 999999999)) return;
-  const t = media.title?.english || media.title?.romaji || media.title?.native;
-  if (titles.size > 500) titles.clear();
-  if (typeof t === 'string') titles.set(media.id, t.length > 90 ? t.slice(0, 89).trimEnd() + '…' : t);
+/* ---------- air times ---------- */
+
+// [[id, episode, air time]] from what a browser sent, or false. Times that make no sense are left out.
+function readTimes(list) {
+  if (!Array.isArray(list) || list.length > MAX_TIMES) return false;
+  if (!list.every(t => Array.isArray(t) && t.length === 3 && isInt(t[0], 1, 999999999) && isInt(t[1], 1, 20000) && isInt(t[2], 0, 99999999999))) return false;
+  const now = seconds();
+  return list.filter(t => t[2] > now - MAX_AGE && t[2] < now + MAX_AHEAD);
 }
 
-async function anilist(query) {
-  const res = await fetch(ANILIST, {
-    method: 'POST', signal: AbortSignal.timeout(TIMEOUT),
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Kuroverse' },
-    body: JSON.stringify({ query }),
+const parse = (text, empty) => { try { return JSON.parse(text) || empty; } catch { return empty; } };
+
+// The episodes this browser has yet to be told about. `known` has the last one announced of each show, so
+// none is announced twice, whatever happens to its air time. It also has when the show was added:
+// episodes that had aired by then aren't news.
+function pending(times, known, ids, now) {
+  return times.filter(([id, episode, at]) => {
+    const k = known[id];
+    return k && episode > k[0] && at + SETTLE > k[1] && at > now - MAX_AGE && ids.includes(`,${id},`);
   });
-  if (!res.ok) throw Object.assign(new Error('AniList ' + res.status), { wait: retryAfter(res) });
-  const { data } = await res.json();
-  if (!data?.Page) throw new Error('AniList: no data');
-  return data.Page;
+}
+const nextDue = (list, wait) => (list.length ? Math.max(wait, Math.min(...list.map(t => t[2])) + SETTLE) : null);
+
+// Change a browser's row, unless something else does at the same moment; then look again. `edit` gets the
+// row and returns its new values, null to leave it, or false to refuse.
+async function change(db, where, args, edit) {
+  for (let i = 0; i < 4; i++) {
+    const row = await db.prepare(`SELECT d.n, d.ids, t.times, t.known, t.wait, t.tries, t.rev, t.day, t.edits FROM push_device d LEFT JOIN push_times t ON t.n = d.n WHERE ${where}`).bind(...args).first();
+    if (!row) return false;
+    const old = { times: row.times, known: row.known };
+    const to = edit(Object.assign(row, { times: parse(row.times, []), known: parse(row.known, {}) }), seconds());
+    if (!to) return to === null;
+    const times = JSON.stringify(to.times), known = JSON.stringify(to.known), wait = to.wait ?? row.wait ?? 0;
+    if (to.same && times === old.times && known === old.known) return true;
+    const values = [row.n, times, known, nextDue(pending(to.times, to.known, row.ids, seconds()), wait), wait, to.tries ?? row.tries ?? 0, to.day ?? row.day ?? 0, to.edits ?? row.edits ?? 0];
+    const done = row.rev === null
+      ? await db.prepare('INSERT INTO push_times (n, times, known, due, wait, tries, day, edits) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (n) DO NOTHING').bind(...values).run()
+      : await db.prepare('UPDATE push_times SET times = ?2, known = ?3, due = ?4, wait = ?5, tries = ?6, day = ?7, edits = ?8, rev = rev + 1 WHERE n = ?1 AND rev = ?9').bind(...values, row.rev).run();
+    if (done.meta.changes) return true;
+  }
+  return false;
 }
 
-// Everything that aired between two times (seconds). Asking about all shows costs the same few entries
-// however many are followed, and AniList isn't told which those are.
-async function aired(from, to) {
-  const out = [];
-  for (let page = 1; page <= PAGES; page++) {
-    const got = await anilist(`{ Page(page: ${page}, perPage: 50) { pageInfo { hasNextPage } airingSchedules(airingAt_greater: ${from}, airingAt_lesser: ${to}, sort: TIME) { mediaId episode airingAt media { id isAdult title { english romaji native } } } } }`);
-    for (const a of got.airingSchedules || []) {
-      if (!isInt(a?.mediaId, 1, 999999999) || !isInt(a.episode, 1, 20000) || !isInt(a.airingAt, from, to) || a.media?.isAdult !== false) continue;
-      remember(a.media);
-      out.push([a.mediaId, a.episode, a.airingAt]);
-    }
-    if (!got.pageInfo?.hasNextPage) break;
-  }
-  return out;
-}
+// Take over the times a browser sent.
+const saveTimes = (db, sub, sent) => change(db, 'd.endpoint = ?1 AND d.auth = ?2', [sub.endpoint, sub.auth], (row, now) => {
+  const day = today(), known = {}, all = new Map();
+  if (row.day === day && row.edits >= EDITS_PER_DAY) return false;
+  for (const id in row.known) if (row.ids.includes(`,${id},`)) known[id] = row.known[id];
+  // Browsers send what is still to come. What has aired and waits to be sent stays, unless it was moved.
+  for (const t of [...row.times.filter(t => t[2] <= now), ...sent]) if (row.ids.includes(`,${t[0]},`)) all.set(`${t[0]} ${t[1]}`, t);
+  for (const [id] of all.values()) known[id] ||= [0, now];
+  const times = pending([...all.values()], known, row.ids, now).sort((a, b) => a[2] - b[2] || a[0] - b[0] || a[1] - b[1]).slice(0, MAX_TIMES);
+  return { times, known, day, edits: row.day === day ? row.edits + 1 : 1, same: true };
+});
 
 /* ---------- the scheduled run ---------- */
 
@@ -306,115 +320,67 @@ export async function runPush(env) {
   }
 }
 
-async function run(db) {
-  const now = Date.now(), sec = Math.floor(now / 1000);
-  const s = await db.prepare(`SELECT *, (SELECT max(seq) FROM push_episode) AS top, EXISTS (SELECT 1 FROM push_device) AS someone,
-    EXISTS (SELECT 1 FROM push_device WHERE retry_at <= ?1) AS retry FROM push_state WHERE id = 1`).bind(now).first();
-  if (!s?.someone || s.lock > now) return;
-  const top = s.top || 0;
-  if (now < s.check_at && top <= s.done && !s.retry) return;
-
-  // One run at a time. If one is cut off, the next can start once its time is up.
-  const lock = now + LEASE;
-  const mine = await db.prepare('UPDATE push_state SET lock = ?1 WHERE id = 1 AND lock <= ?2 RETURNING *').bind(lock, now).first();
-  if (!mine) return;
-  Object.assign(s, mine); // another run may have moved it on in between
-
-  if (now >= s.check_at) {
-    try {
-      const to = sec - SETTLE;
-      const list = await aired(Math.max(Math.min(s.checked, to - OVERLAP), sec - MAX_AGE), to);
-      if (list.length) {
-        await db.prepare(`INSERT INTO push_episode (media, episode, aired) SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?1) WHERE true
-          ON CONFLICT (media, episode) DO NOTHING`).bind(JSON.stringify(list)).run();
-      }
-      Object.assign(s, { checked: to, check_at: now + CHECK_EVERY, fails: 0 });
-    } catch (err) {
-      // Refused, limited or down: wait as long as it asks, or twice as long each time up to two hours.
-      s.fails = Math.min(s.fails + 1, 10);
-      s.check_at = now + Math.max((err.wait || 0) * 1000, Math.min(2 * 3600000, 60000 * 2 ** s.fails));
-    }
-    if (s.swept !== today()) {
-      await db.batch([
-        db.prepare('DELETE FROM push_device WHERE used < ?1').bind(today() - KEEP_DAYS),
-        db.prepare('DELETE FROM push_episode WHERE aired < ?1').bind(sec - KEEP_EPISODES),
-      ]);
-      s.swept = today();
-    }
-  } else {
-    // Sending waits for a minute without an AniList check, to share out the CPU time.
-    if (s.aim <= s.done && top > s.done) Object.assign(s, { aim: top, pos: 0 });
-    await deliver(db, s, now);
-  }
-
-  await db.prepare('UPDATE push_state SET lock = 0, checked = ?1, check_at = ?2, fails = ?3, swept = ?4, done = ?5, aim = ?6, pos = ?7 WHERE id = 1 AND lock = ?8')
-    .bind(s.checked, s.check_at, s.fails, s.swept, s.done, s.aim, s.pos, lock).run();
-}
-
-const FIELDS = 'n, endpoint, p256dh, auth, ids, made, prev, tries';
-
-// Send to a few browsers and move s.pos, or s.done when that was everyone.
+// Send to the browsers that have waited longest.
 //
-// A browser's `upto` moves before its message is sent. So nothing can send it twice, neither a run that
-// overlaps nor one that starts again after being cut off; the price is that a run cut off at that moment
-// loses up to CHUNK messages. A message known to have failed puts `upto` back.
-async function deliver(db, s, now) {
-  const from = s.retry ? Math.min(s.done, s.aim - 500) : s.done;
-  const episodes = (await db.prepare('SELECT seq, media, episode, aired FROM push_episode WHERE seq > ?1 AND seq <= ?2 AND aired > ?3 ORDER BY seq')
-    .bind(from, s.aim, Math.floor(now / 1000) - MAX_AGE).all()).results;
-  const media = JSON.stringify([...new Set(episodes.filter(e => e.seq > s.done).map(e => e.media))]);
-  if (media === '[]') s.done = s.aim;
+// A browser's row changes before its message is sent, and only if nothing changed it since it was read. So
+// nothing can send a message twice, neither a run that overlaps nor one that starts again after being cut
+// off; the price is that a run cut off at that moment loses up to CHUNK messages. A message known to have
+// failed is put back.
+async function run(db) {
+  const now = seconds();
+  const s = await db.prepare('SELECT (SELECT swept FROM push_state WHERE id = 1) AS swept, EXISTS (SELECT 1 FROM push_times WHERE due <= ?1) AS due').bind(now).first();
+  if (s.swept !== null && s.swept !== today()) {
+    await db.batch([
+      db.prepare('DELETE FROM push_device WHERE used < ?1').bind(today() - KEEP_DAYS),
+      db.prepare('UPDATE push_state SET swept = ?1 WHERE id = 1').bind(today()),
+    ]);
+  }
+  if (!s.due) return;
   const key = await loadKey(db), slow = new Map();
   if (!key) return;
 
   for (let i = 0; i < CHUNKS; i++) {
-    let batch;
-    if (s.retry) {
-      batch = (await db.prepare(`UPDATE push_device SET prev = upto, upto = ?1, retry_at = NULL WHERE n IN (SELECT n FROM push_device WHERE retry_at <= ?2 ORDER BY retry_at LIMIT ${CHUNK}) RETURNING ${FIELDS}`)
-        .bind(s.aim, now).all()).results;
-      if (batch.length < CHUNK) s.retry = 0;
-    } else if (s.aim > s.done) {
-      batch = (await db.prepare(`UPDATE push_device SET prev = max(upto, ?1), upto = ?2 WHERE n IN (
-          SELECT d.n FROM push_device d WHERE d.n > ?3 AND d.upto < ?2 AND d.retry_at IS NULL
-            AND EXISTS (SELECT 1 FROM json_each(?4) j WHERE instr(d.ids, ',' || j.value || ',')) ORDER BY d.n LIMIT ${CHUNK}) RETURNING ${FIELDS}`)
-        .bind(s.done, s.aim, s.pos, media).all()).results;
-      if (batch.length < CHUNK) s.done = s.aim; else s.pos = Math.max(...batch.map(d => d.n));
-    } else break;
+    const rows = (await db.prepare(`SELECT d.n, d.endpoint, d.p256dh, d.auth, d.ids, t.times, t.known, t.tries, t.rev FROM push_times t JOIN push_device d ON d.n = t.n WHERE t.due <= ?1 ORDER BY t.due LIMIT ${CHUNK}`).bind(now).all()).results;
+    if (!rows.length) return;
+    const jobs = rows.map(d => {
+      const known = parse(d.known, {}), list = pending(parse(d.times, []), known, d.ids, now);
+      const news = list.filter(t => t[2] + SETTLE <= now), before = {};
+      for (const [id, episode] of news) {
+        before[id] ??= known[id][0];
+        known[id] = [Math.max(known[id][0], episode), known[id][1]];
+      }
+      const rest = pending(list, known, d.ids, now);
+      return { d, news, before, claim: db.prepare('UPDATE push_times SET times = ?1, known = ?2, due = ?3, wait = 0, rev = rev + 1 WHERE n = ?4 AND rev = ?5').bind(JSON.stringify(rest), JSON.stringify(known), nextDue(rest, 0), d.n, d.rev) };
+    });
+    const claimed = await db.batch(jobs.map(j => j.claim));
 
-    const jobs = batch.map(d => ({ d, news: episodes.filter(e => e.seq > d.prev && e.aired > d.made - SETTLE && d.ids.includes(`,${e.media},`)) })).filter(j => j.news.length);
-    if (!jobs.length) continue;
-    await loadTitles(new Set(jobs.flatMap(j => j.news.map(e => e.media))), s.fails > 0);
-
-    const after = await Promise.all(jobs.map(async ({ d, news }) => {
-      const { origin } = new URL(d.endpoint), wait = slow.get(origin);
-      const got = wait ? { result: 'later', wait } : await send(key, d, message(news), TTL);
+    await Promise.allSettled(jobs.filter((j, k) => claimed[k].meta.changes && j.news.length).map(async ({ d, news, before }) => {
+      const { origin } = new URL(d.endpoint), hold = slow.get(origin);
+      const got = hold ? { result: 'later', wait: hold } : await send(key, d, message(news), TTL);
       if (got.slow) slow.set(got.slow, Math.max(got.wait, 300));
-      if (got.result === 'ok' || got.result === 'no') return d.tries ? db.prepare('UPDATE push_device SET tries = 0 WHERE n = ?1').bind(d.n) : null;
-      if (got.result === 'gone') return db.prepare('DELETE FROM push_device WHERE n = ?1 AND endpoint = ?2').bind(d.n, d.endpoint);
-      if (d.tries >= MAX_TRIES) return db.prepare('UPDATE push_device SET tries = 0 WHERE n = ?1').bind(d.n);
-      return db.prepare('UPDATE push_device SET upto = prev, tries = tries + 1, retry_at = ?1 WHERE n = ?2 AND upto = ?3')
-        .bind(now + 1000 * Math.max(got.wait || 0, 300 * 2 ** d.tries), d.n, s.aim);
+      if (got.result === 'gone') await db.prepare('DELETE FROM push_device WHERE n = ?1 AND endpoint = ?2').bind(d.n, d.endpoint).run();
+      else if (got.result === 'later' && d.tries < MAX_TRIES) await putBack(db, d, news, before, now + Math.max(Math.ceil(got.wait || 0), 300 * 2 ** d.tries));
+      else if (d.tries) await db.prepare('UPDATE push_times SET tries = 0 WHERE n = ?1').bind(d.n).run();
     }));
-    const writes = after.filter(Boolean);
-    if (writes.length) await db.batch(writes);
+    // Long lists take their share of the CPU time too. The rest gets the next minute.
+    if (rows.reduce((n, d) => n + d.ids.length + d.times.length, 0) > 40000) return;
   }
 }
 
-// Titles this instance hasn't seen. Without an answer the browser uses its own, or none.
-async function loadTitles(ids, down) {
-  const need = [...ids].filter(id => !titles.has(id)).slice(0, 50);
-  if (!need.length || down) return;
-  try { (await anilist(`{ Page(perPage: 50) { media(id_in: [${need}], type: ANIME) { id title { english romaji native } } } }`)).media.forEach(remember); } catch {}
-}
+const putBack = (db, d, news, before, wait) => change(db, 'd.n = ?1', [d.n], ({ times, known }) => {
+  for (const id in before) if (known[id]) known[id] = [Math.min(known[id][0], before[id]), known[id][1]];
+  const has = new Set(times.map(t => `${t[0]} ${t[1]}`));
+  return { times: [...news.filter(t => !has.has(`${t[0]} ${t[1]}`)), ...times], known, wait, tries: d.tries + 1 };
+});
 
-// { t: 'new', n: shows, list: [[id, first episode, last episode, title]] }, latest first. At most ten
-// shows, which stays under the 4 KB that push services take.
+// { t: 'new', n: shows, list: [[id, first episode, last episode, '']] }, latest first. The service worker has
+// the titles. At most ten shows, which stays under the 4 KB that push services take.
 function message(news) {
   const shows = new Map();
-  for (const { media, episode } of news) {
-    const r = shows.get(media);
-    shows.delete(media);
-    shows.set(media, r ? [Math.min(r[0], episode), Math.max(r[1], episode)] : [episode, episode]);
+  for (const [id, episode] of [...news].sort((a, b) => a[2] - b[2])) {
+    const r = shows.get(id);
+    shows.delete(id);
+    shows.set(id, r ? [Math.min(r[0], episode), Math.max(r[1], episode)] : [episode, episode]);
   }
-  return { t: 'new', n: shows.size, list: [...shows].reverse().slice(0, 10).map(([id, r]) => [id, ...r, titles.get(id) || '']) };
+  return { t: 'new', n: shows.size, list: [...shows].reverse().slice(0, 10).map(([id, r]) => [id, ...r, '']) };
 }

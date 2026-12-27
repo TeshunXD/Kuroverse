@@ -338,13 +338,14 @@ function pushHTML() {
         <li>Reload this page and turn them on here.</li>
       </ul>${said}`;
   if (st === 'on') {
-    const n = Push.count(), stale = Push.info()?.checked && Date.now() / 1000 - Push.info().checked > 6 * 3600;
+    const n = Push.count();
     return `<p class="sync-status" role="status">${icon('notifications_active')}<span>On for ${count(n, 'show')} on this device.${n ? '' : ' Shows are added when you start watching them.'}</span></p>
-      ${stale ? '<p class="backup-warn push-warn">Air times can\'t be checked at the moment, so notifications may come late.</p>' : ''}
+      ${Push.stale() ? '<p class="backup-warn push-warn">New air times couldn\'t be saved just now. Until they are, only episodes known at your last visit are announced.</p>' : ''}
+      ${Push.away() ? `<p class="backup-warn push-warn">You hadn't opened this site here for ${count(Push.away(), 'week')}, so some episodes may not have been announced. It's up to date again now.</p>` : ''}
       <label class="switch-row"><span>Planned shows too</span><input type="checkbox" class="switch" data-pushplanned${saved.planned ? ' checked' : ''}></label>
       ${btn('test', 'notifications', work === 'test' ? 'Sending…' : 'Send a test notification')}
       ${btn('stop', 'notifications_off', work === 'stop' ? 'Turning off…' : 'Turn off')}${said}
-      <p class="muted small">Shows marked Watching are included. They come about half an hour after an episode airs, which can be before it plays here. Changes you make on another device count here after you open the site on this one.</p>`;
+      <p class="muted small">Shows marked Watching are included. They come about half an hour after an episode airs, which can be before it plays here. They cover the weeks AniList had listed when you last opened this site on this device, so if you stay away for a long time, they stop. Changes you make on another device count here after you open the site on this one.</p>`;
   }
   return `${saved.lost ? '<p class="backup-warn sync-gone" role="status">Notifications stopped because this browser no longer allows them.</p>' : ''}
       <p class="muted small">${lead}</p>

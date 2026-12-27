@@ -1,9 +1,16 @@
 // Notifications for new episodes. The server (push.js in the project's root) sends them; sw.js shows them.
-// This turns them on and off, and keeps the list of shows the server has for this browser up to date.
+// This turns them on and off, and keeps what the server has for this browser up to date: the list of shows,
+// and when their coming episodes air. The server can't ask AniList for those.
 const Push = (() => {
-  const KEY = 'kv_push';        // { on, planned, sub, key, ids, at, lost, drop, asked }, see README.md
+  const KEY = 'kv_push';        // { on, planned, sub, key, ids, times, at, lost, drop, asked }, see README.md
+  const AIR = 'kv_airtimes';    // a cache: { t, asked: [ids], list: [[id, episode, air time]] }
   const API = '/api/push';
   const MAX_IDS = 500;          // also in the root push.js
+  const MAX_TIMES = 600;        // the same
+  const MAX_ASK = 200;          // shows to ask AniList about, the ones airing first
+  const REFRESH = 3 * 3600000;  // ask again on visits after this long
+  const GAP = 20000;            // between two requests to AniList, however fast shows are added
+  const LONG = 28 * 86400000;   // away for so long that episodes may have gone unannounced
   const AGAIN = 7 * 86400000;   // report in at least this often, so the server knows this browser is still there
   const SETTLE = 5000;          // wait this long after a change for more of them
 
@@ -26,7 +33,7 @@ const Push = (() => {
 
   const problem = kind => Object.assign(new Error(kind), { kind });
 
-  let info = null;   // { key, checked } from the server
+  let info = null;   // { key } from the server
   async function api(method, body, path = '', keepalive = false) {
     if (navigator.onLine === false) throw problem('offline');
     let res, out = null;
@@ -72,7 +79,53 @@ const Push = (() => {
 
   const current = async () => (await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()) || null;
 
-  const ids = () => Track.announceable(!!state().planned).slice(0, MAX_IDS).sort((a, b) => a - b);
+  const shows = () => Track.announceable(!!state().planned).slice(0, MAX_IDS);
+  const ids = () => shows().sort((a, b) => a - b);
+
+  /* ---------- air times ---------- */
+  let kept = null;              // for when it can't be stored
+  const air = () => { try { return JSON.parse(localStorage.getItem(AIR)) || kept || {}; } catch { return kept || {}; } };
+  const toAsk = () => shows().filter(id => Track.known(id)?.status !== 'FINISHED').slice(0, MAX_ASK);
+  const missing = () => { const { asked = [] } = air(); return toAsk().some(id => !asked.includes(id)); };
+  const outdated = () => { const age = Date.now() - air().t; return !(age >= 0 && age < REFRESH) || missing(); };
+  let waitUntil = 0, trouble = false;
+
+  // Ask AniList, if there is a need. Without an answer the times from before stay.
+  async function refresh() {
+    if (!outdated() || Date.now() < waitUntil) return;
+    waitUntil = Date.now() + GAP;
+    try {
+      const asked = toAsk(), list = await AL.airTimes(asked, { signal: AbortSignal.timeout(12000) });
+      const now = Date.now() / 1000, has = new Set(list.map(([id, ep]) => `${id} ${ep}`));
+      // Just aired, so not among what is to come. The server knows most of these, but not one that was moved forward.
+      for (const id of shows()) {
+        const m = Track.known(id);
+        for (const a of m && !m.isAdult ? [m.lastAired, m.nextAiringEpisode] : []) {
+          if (a && a.airingAt <= now && a.airingAt > now - 2 * 86400 && !has.has(`${id} ${a.episode}`)) { has.add(`${id} ${a.episode}`); list.push([id, a.episode, a.airingAt]); }
+        }
+      }
+      kept = { t: Date.now(), asked, list: list.sort((a, b) => a[2] - b[2]).slice(0, MAX_TIMES) };
+      trouble = false;
+      try { localStorage.setItem(AIR, JSON.stringify(kept)); } catch { try { localStorage.removeItem(AIR); } catch {} }
+    } catch {
+      waitUntil = Date.now() + 5 * 60000;
+      trouble = true;
+      document.dispatchEvent(new CustomEvent('push'));
+    }
+  }
+
+  // Whether the server lacks something. Leaving the page is no time to ask AniList.
+  let away = 0;                 // weeks since the visit before this one, when that is long ago
+  let refused = 0;              // when the server last didn't keep the times
+  function behind(leaving) {
+    const st = state();
+    return st.ids !== ids().join() || !(Date.now() - st.at < AGAIN)
+      || (st.times !== air().t && Date.now() - refused > 10 * 60000)
+      || (!leaving && outdated() && Date.now() >= waitUntil);
+  }
+
+  // The times the server has are more than a day old, or there are none, and getting new ones failed.
+  const stale = () => (trouble || !!refused) && !(Date.now() - state().times < 86400000);
 
   // One at a time, across every tab of this browser.
   let line = Promise.resolve();
@@ -109,11 +162,14 @@ const Push = (() => {
   }
 
   /* ---------- keeping the server up to date ---------- */
-  async function upload(sub, keepalive) {
-    const before = state(), json = sub.toJSON(), list = ids();
+  async function upload(sub, leaving) {
+    if (!leaving) await refresh();
+    const before = state(), json = sub.toJSON(), list = ids(), { t, list: times } = air();
     const old = before.sub && before.sub.endpoint !== json.endpoint ? before.sub : undefined;
-    const got = await api('PUT', { sub: json, ids: list, old }, '', keepalive);
-    set({ on: true, sub: json, key: got.key, ids: list.join(), at: Date.now(), lost: undefined, drop: before.drop?.endpoint === json.endpoint ? undefined : before.drop });
+    const got = await api('PUT', { sub: json, ids: list, old, times }, '', leaving);
+    refused = times && !got.times ? Date.now() : 0;
+    if (before.at && Date.now() - before.at > LONG) away = Math.round((Date.now() - before.at) / 604800000);
+    set({ on: true, sub: json, key: got.key, ids: list.join(), times: got.times ? t : before.times, at: Date.now(), lost: undefined, drop: before.drop?.endpoint === json.endpoint ? undefined : before.drop });
     return got;
   }
 
@@ -128,20 +184,24 @@ const Push = (() => {
 
   async function end(change = {}) {
     const old = await current().catch(() => null);
-    set({ on: undefined, sub: undefined, key: undefined, ids: undefined, at: undefined, drop: old?.toJSON() || state().sub || state().drop, ...change });
+    set({ on: undefined, sub: undefined, key: undefined, ids: undefined, times: undefined, at: undefined, drop: old?.toJSON() || state().sub || state().drop, ...change });
     left = '';
+    refused = away = 0;
+    try { localStorage.removeItem(AIR); } catch {}
+    kept = null;
     await old?.unsubscribe().catch(() => {});
     await saved(s => { s.delete('push'); s.delete('shown'); }).catch(() => {});
     return flush();
   }
 
   // Compare what the server has with how things are, and put it right. Never throws.
-  let failed = 0;
-  function tend(keepalive) {
+  let failed = 0, again = 0;
+  function tend(leaving) {
     if (!supported) return;
     const st = state();
     if (!st.on) { if (st.drop) alone(flush); return; }
-    if (Notification.permission === 'granted' && st.ids === ids().join() && Date.now() - st.at < AGAIN && checked) { leave(); return; }
+    if (!leaving && missing()) { clearTimeout(again); again = setTimeout(() => tend(document.hidden), Math.max(GAP, waitUntil - Date.now()) + 1000); }
+    if (Notification.permission === 'granted' && checked && !behind(leaving)) { leave(); return; }
     alone(async () => {
       if (!state().on) return;
       // Taken away in the browser's settings, or by the browser itself.
@@ -149,9 +209,9 @@ const Push = (() => {
       try {
         let sub = await current();
         const now = state();
-        if (sub && sub.endpoint === now.sub?.endpoint && now.ids === ids().join() && Date.now() - now.at < AGAIN) { checked = true; await leave(); return; }
+        if (sub && sub.endpoint === now.sub?.endpoint && !behind(leaving)) { checked = true; await leave(); return; }
         if (!sub) { if (!info) await api('GET'); sub = await subscribe(info.key); }
-        const { key } = await upload(sub, keepalive);
+        const { key } = await upload(sub, leaving);
         // The server's key pair was replaced, so it can no longer send to this subscription.
         if (!sameKey(sub, key)) await upload(await subscribe(key));
         checked = true;
@@ -178,8 +238,8 @@ const Push = (() => {
     timer = 0;
     tend(document.hidden);
   });
-  addEventListener('online', () => tend());
-  addEventListener('load', () => setTimeout(tend, 3000));
+  addEventListener('online', () => { waitUntil = Math.min(waitUntil, Date.now() + GAP); tend(); });
+  addEventListener('load', () => setTimeout(() => tend(), 3000));
   addEventListener('storage', e => { if (e.key === KEY || e.key === null) document.dispatchEvent(new CustomEvent('push')); });
 
   /* ---------- messages from the service worker ---------- */
@@ -235,5 +295,5 @@ const Push = (() => {
     return asking = true;
   }
 
-  return { status, start, stop, test, setPlanned, available, mayAsk, dismiss: () => { asking = false; }, count: () => ids().length, info: () => info, state };
+  return { status, start, stop, test, setPlanned, available, mayAsk, dismiss: () => { asking = false; }, count: () => ids().length, stale, away: () => away, state };
 })();

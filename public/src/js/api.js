@@ -148,6 +148,15 @@ const AL = {
     return out;
   },
 
+  // For push.js. When the coming episodes of up to 200 shows air, as far ahead as AniList lists them, 25 per
+  // show at most: [[id, episode, air time]]. One request, which counts as one per 50 shows.
+  async airTimes(ids, opts) {
+    const parts = [];
+    for (let i = 0; i < ids.length; i += 50) parts.push(`a${i}: Page(perPage: 50) { media(id_in: [${ids.slice(i, i + 50).map(Number)}], type: ANIME, isAdult: false) { id airingSchedule(notYetAired: true, perPage: 25) { nodes { episode airingAt } } } }`);
+    if (!parts.length) return [];
+    return Object.values(await this.query(`query { ${parts.join('\n')} }`, {}, opts)).flatMap(p => p.media).flatMap(m => m.airingSchedule.nodes.map(a => [m.id, a.episode, a.airingAt]));
+  },
+
   // For import.js. Someone's public anime list, one part at a time. Scores, notes and the rest aren't asked for.
   async userList(name, chunk, opts) {
     const data = await this.query(`

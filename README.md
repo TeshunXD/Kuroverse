@@ -36,7 +36,7 @@ Everything here is kept in the browser's localStorage. Nothing is stored on a se
 | `kv_room_name` | Your name in rooms, if you gave one. Not in backups. The room you are in is in sessionStorage as `kv_room` |
 | `kv_push` | Notifications: on or off, this browser's push subscription, and that Home has asked about them. Not in backups or sync. A copy for the service worker, with the shows' titles and how far you've watched, is in IndexedDB as `kuroverse` while they are on |
 | `kv_notinterested` | Titles you marked as not interested, up to 2,000. In backups, but not synced |
-| `kv_trackcache`, `kv_reccache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
+| `kv_trackcache`, `kv_airtimes`, `kv_reccache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
 
 ## Suggestions
 
@@ -145,6 +145,7 @@ Profile drawer → New episode notifications. A notification comes about half an
 
 - **Which shows.** Those marked Watching. "Planned shows too" adds planned ones that are airing or have new episodes. Each device has its own switch. At most 500 shows are sent per device, airing ones first.
 - **Keeping the list current.** The browser sends its list 5 seconds after a change and when the page is hidden, whether the change came from you, sync, an import or a backup. A change made on another device counts here only after the site has been opened here.
+- **How far ahead.** The browser also sends when the coming episodes air, for as many weeks as AniList lists, and asks AniList again on visits, at most every 3 hours. So notifications go on without a visit until those weeks run out, and an air time that changes counts after the next visit. Someone who doesn't open the site for months stops getting them; the panel says so.
 - **Aired isn't the same as playable.** The time comes from AniList. Kuroto lists some sources even for episodes that haven't aired, so asking it wouldn't tell. The notification says the episode has aired and can take a few hours to be playable.
 - **Fewer interruptions.** Several episodes become one notification. One you have already watched on that device is shown without sound, because browsers require every message to show something. If you are looking at the site, a line on the page is shown instead (not in Safari, which doesn't allow that).
 - **Tapping it** opens the show's episodes in a tab that is already open, unless that tab is playing something.
@@ -152,16 +153,16 @@ Profile drawer → New episode notifications. A notification comes about half an
 
 ### How it works
 
-`wrangler.jsonc` runs the Worker once a minute. Every 10 minutes it asks AniList what has aired, for all shows at once, so AniList isn't told who follows what (only ids of shows whose title it needs again are sent). In the other minutes it sends messages, up to 12 a run. Each browser has a marker for the last episode it was told about, and that moves before the message is sent. So nothing is announced twice, but if Cloudflare stops a run halfway, up to 6 messages are lost.
+`wrangler.jsonc` runs the Worker once a minute. The Worker never asks AniList itself, because its requests there failed on the live site. Browsers send the air times of their own shows with their list (`PUT /api/push`), up to 600 episodes. What a browser sends only decides what that same browser is told. Each has a time when its next message is due, and a run sends to the browsers that are past theirs, up to 12. A browser's row notes what it was told before the message is sent. So nothing is announced twice, also when its air time changes, but if Cloudflare stops a run halfway, up to 6 messages are lost.
 
-- Episodes more than 48 hours old are never announced, nor any that aired before the device was added. After an outage each device gets one message for what it missed in that time.
+- Episodes more than 48 hours old are never announced, nor any that aired before the device or the show was added. After an outage each device gets one message for what it missed in that time.
 - If a push service is busy or down, the message is tried again up to 5 times, after as long as it asks for or 5 minutes, then twice as long each time. If it says a subscription has ended, the row is deleted.
-- If AniList refuses or is down, the next try waits as long as it asks for, or 2 minutes, doubling up to 2 hours.
+- If AniList doesn't answer the browser, the times from before stay, and it tries again after 5 minutes if the site is still open. Asking takes one request, which AniList counts as one per 50 shows.
 - The Worker only ever connects to the push services of Google, Mozilla, Apple and Microsoft, over https, and doesn't follow redirects. The list is `SERVICES` in `push.js`. A browser with another push service can't turn notifications on.
 
 ### What the server stores
 
-Per device, one row in `push_device`: the push subscription (its address at the push service and the two keys that go with it), the AniList ids, the time it was added, the day it was last heard from, and counters for sending and limits. No names, titles, history, IP addresses or sync code. Turning notifications off deletes the row at once, or on the next visit if the server can't be reached. A row is also deleted when its subscription ends, or when the device hasn't opened the site for 180 days. Besides that there is a list of recently aired episodes, the same for everyone and kept for 60 days, one row of progress, and the site's key pair.
+Per device, one row in `push_device`: the push subscription (its address at the push service and the two keys that go with it), the AniList ids, the time it was added, the day it was last heard from, and counters for limits. One row in `push_times` has the air times, the last episode announced of each show and when that show was added. No names, titles, history, IP addresses or sync code. Turning notifications off deletes both rows at once, or on the next visit if the server can't be reached. They are also deleted when the subscription ends, or when the device hasn't opened the site for 180 days. Besides that there is one row of counters and the site's key pair. `push_episode` is from an earlier version and no longer used.
 
 Changing or deleting a row needs the subscription's own secret, which only that browser and this server have. Messages are encrypted for the browser (RFC 8291), so the push service can see when one is sent but not what it says.
 
@@ -172,32 +173,32 @@ Changing or deleting a row needs the subscription's own secret, which only that 
 | | |
 | --- | --- |
 | Devices | 2,000, and 300 new ones a day. After that, turning it on says no more can be added; the others carry on |
-| Shows per device | 500 |
-| Messages | About 11 a minute, 15,500 a day. An episode that 100 devices follow takes about 10 minutes, one that all 2,000 follow about 3 hours. What takes longer than 48 hours is dropped |
-| AniList | About 144 requests a day, plus one now and then for titles |
-| D1, nothing to send | About 13,000 rows read and 600 written a day |
-| D1, finding who follows an episode | One or two rows read per device and episode: up to 160,000 a day with 2,000 devices and 40 episodes |
-| D1, per message | About 8 rows read and 1.2 written: at most 130,000 read and 19,000 written a day |
+| Shows per device | 500, with air times for the 200 airing first and 600 episodes |
+| Messages | Up to 12 a minute, 17,000 a day. An episode that 100 devices follow takes about 10 minutes, one that all 2,000 follow about 3 hours. What takes longer than 48 hours is dropped |
+| AniList | Nothing from the Worker. Each browser asks at most once in 3 hours, plus when shows are added |
+| D1, nothing to send | 2 rows read a minute, about 3,000 a day, and none written |
+| D1, per message | About 3 rows read and 2 written: at most 35,000 written a day |
+| D1, per change of air times | About 5 rows read and 2 written |
 
 The free plan allows 5 million rows read and 100,000 written a day, shared with sync, and 5 scheduled triggers per account; this uses one. A scheduled run may use 10 ms of CPU. If the Worker's logs show "Exceeded CPU", set `CHUNKS` in `push.js` to 1, which halves the messages per minute. When D1's allowance is used up, notifications stop until midnight UTC, along with sync.
 
-Per address, counted in memory and never stored: 60 requests a minute, 5 test notifications a minute and 10 new devices an hour. A device can save 40 changes to its list a day.
+Per address, counted in memory and never stored: 60 requests a minute, 5 test notifications a minute and 10 new devices an hour. A device can save 40 changes to its list and 40 to its air times a day.
 
 ### Setting it up
 
-The tables are in `migrations/0002_push.sql`. Create them once:
+The tables are in `migrations/0002_push.sql` and `migrations/0004_push_times.sql`. Create them once:
 
 ```
 npx wrangler d1 migrations apply kuroverse-sync --remote
 ```
 
-or paste that file into the database's console. It can be done before or after deploying. Until then the panel says notifications aren't available, Home doesn't offer them, and everything else works.
+or paste those files into the database's console. It can be done before or after deploying. Until then the panel says notifications aren't available, Home doesn't offer them, and everything else works. With only the first file, notifications can be turned on and tested, but no episodes are announced. Devices that already have notifications on send their air times on their next visit.
 
 ### Turning notifications off
 
 - **For everyone, for now:** set `"PUSH"` to `"off"` in `wrangler.jsonc` and push to `main`. Nothing is sent and nobody can turn them on. Devices can still delete their data. The tables stay, so `"on"` resumes, without announcing anything older than 48 hours.
 - **To stop the scheduled runs as well:** change `"crons"` to `[]`. Don't delete the `triggers` block, because Wrangler then leaves the old schedule running.
-- **To delete all of it:** after both, run `DROP TABLE push_device; DROP TABLE push_episode; DROP TABLE push_key; DROP TABLE push_state;` in the database's console. To have them back later, paste `migrations/0002_push.sql` there; the migrations command thinks it is done.
+- **To delete all of it:** after both, run `DROP TABLE push_times; DROP TABLE push_device; DROP TABLE push_episode; DROP TABLE push_key; DROP TABLE push_state;` in the database's console. To have them back later, paste both files there; the migrations command thinks it is done.
 
 Before going back to a version of the site from before notifications, set `"crons"` to `[]` and deploy that first. Otherwise the schedule keeps calling a Worker that has nothing to run, which does no harm but logs an error every minute.
 
