@@ -10,7 +10,7 @@ Pushing to `main` deploys automatically. The repository is connected in Cloudfla
 
 ## Pages
 
-Home (featured deck, continue watching, new episodes for you, newly released, trending, this season, recommendations from your history, next season), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, list import, sync and backups.
+Home (featured deck, continue watching, new episodes for you, newly released, picked for you, trending, this season, because you finished a show, next season), For you (more suggestions, and what you turned down), Discover, Browse (title, genres, year, season, format, status, sort), Genres, Schedule (day-by-day timeline in your time zone, with a My schedule filter), Library (continue watching, my shows, history), and an anime page with overview, episodes, trailer and similar titles. Press `/` anywhere to search. The profile drawer holds your local stats, accent color, starfield toggle, player defaults, list import, sync and backups.
 
 ## Smart tracking
 
@@ -32,7 +32,41 @@ Everything here is kept in the browser's localStorage. There are no accounts, an
 | `kv_player`, `kv_settings`, `kv_searches` | Player defaults, appearance, recent searches |
 | `kv_sync`, `kv_syncdoc` | Only with sync: this device's code and last result, and the record of when each thing changed. Not in backups |
 | `kv_room_name` | Your name in rooms, if you gave one. Not in backups. The room you are in is in sessionStorage as `kv_room` |
-| `kv_trackcache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
+| `kv_notinterested` | Titles you marked as not interested, up to 2,000. In backups, but not synced |
+| `kv_trackcache`, `kv_reccache`, `kv_offline` | Temporary AniList data and the offline page's summary; safe to delete, not in backups |
+
+## Suggestions
+
+Home has a "Picked for you" row and up to two "Because you finished …" rows. **For you** (View all on that row, or the footer) lists up to 60, each with its reason, a button that adds it to Planned, and "Not interested" with undo. The code is `public/src/js/recs.js`.
+
+**How they are ranked.** Everything is worked out in the browser, from two things:
+
+- What people on AniList recommend for the shows you finished or watched. Finished shows count most, then shows you are well into, and recent ones up to 1.6 times as much.
+- How your genres, tags and studios compare with what is usual on AniList. Half of all popular anime is Action, so a few action shows say little, while three sports shows say a lot.
+
+Dropped shows count against similar titles by their share of what you tried of that kind, so one drop doesn't rule out a genre. A higher score helps a little, neighbours in the list are kept varied, and only one title per franchise appears.
+
+**What is never suggested.** Anything in your shows or history, adult titles, unreleased ones, recaps, and other parts of a series you dropped, planned or are still watching. A later season becomes the first entry you haven't seen, going by AniList's prequel links and dates. When that can't be worked out, it is left out.
+
+**Reasons.** "Because you finished X" appears only if you finished X and AniList users recommend the title for it. "You often watch Y" needs at least three such shows and a fifth of what you watched. A reason is checked again each time it is shown, so it goes away if you drop the show.
+
+**New visitors** see no suggestion rows on Home, and For you shows popular titles and says so. With only plans, suggestions are based on those and worded that way.
+
+**Imported lists.** The time of an import is never used. When more than six titles you didn't play here have the same date, that date is taken as the day the list was edited and ignored. Of a long list, up to 100 shows are used: the ones watched here most recently, and a fixed random draw from the rest.
+
+**Not interested** affects suggestions only. It stays on the device and is in backups. It isn't synced, because tabs running an older version would drop it from the synced copy. Take titles off the list under For you → Not interested.
+
+**Requests.** Rows load after the rest of Home, and if AniList fails or is busy they are left out, with no second try for 5 minutes on that page. The result is kept for the visit and changes a little each day. What AniList said about a title is reused for 14 days, or 4 days while it is airing. AniList counts each list inside a request towards its limit (30 a minute when last checked), so both are given:
+
+| | Requests | Counted by AniList |
+| --- | --- | --- |
+| Suggestions, nothing saved yet | 2 to 4 | 3 to 8 |
+| Same visit, or a new tab the same day | 0 | 0 |
+| A later day | 1 to 3 | 1 to 3 |
+| For you after Home | 0 | 0 |
+| New visitor: Home / For you | 0 / 1 | 0 / 1 |
+
+Only AniList ids and up to two genre or tag names are sent, and only to AniList.
 
 ## Importing a list
 
