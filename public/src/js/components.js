@@ -144,7 +144,7 @@ function errorHTML(err, retry = 'router.resolve()') {
   const msg = /429|Too Many/i.test(err?.message || '') ? 'AniList is limiting requests right now. Wait a few seconds, then try again.'
     : /fetch|network/i.test(err?.message || '') ? 'Couldn\'t reach AniList. Check your connection, then try again.'
     : esc(err?.message || 'Something went wrong.');
-  return emptyHTML('cloud_off', 'Couldn\'t load this page', msg, `<button class="btn btn-line" onclick="${retry}">${icon('refresh')}Try again</button>`);
+  return `<div class="empty">${icon('cloud_off', 'err-icon')}<h3>${esc('Couldn\'t load this page')}</h3><p>${msg}</p><button class="btn btn-line btn-retry" onclick="${retry}">${icon('refresh')}Try again</button></div>`;
 }
 
 // Kept for older links and the player.
