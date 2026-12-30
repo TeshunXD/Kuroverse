@@ -1027,3 +1027,20 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---------- keyboard shortcuts overlay ---------- */
+.kb-overlay { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); opacity: 0; transition: opacity .18s ease; pointer-events: none; }
+.kb-overlay.open { opacity: 1; pointer-events: auto; }
+.kb-card { width: min(520px, calc(100% - 32px)); max-height: calc(100vh - 64px); overflow-y: auto; background: var(--bg-1); border: 1px solid var(--border-hover); border-radius: 14px; padding: 20px 24px; transform: translateY(10px) scale(.97); transition: transform .18s ease; }
+.kb-overlay.open .kb-card { transform: translateY(0) scale(1); }
+.kb-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.kb-head h3 { font-size: 15px; font-weight: 700; color: var(--text-0); margin: 0; }
+.kb-head button { background: none; border: none; color: var(--text-2); cursor: pointer; padding: 4px; border-radius: 6px; display: flex; }
+.kb-head button:hover { color: var(--text-0); background: var(--bg-3); }
+.kb-group { margin-bottom: 16px; }
+.kb-group:last-child { margin-bottom: 0; }
+.kb-group h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-2); margin: 0 0 8px; font-weight: 600; }
+.kb-list { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; align-items: center; font-size: 13px; }
+.kb-list dt { display: flex; gap: 4px; justify-content: flex-end; }
+.kb-list dd { color: var(--text-2); margin: 0; }
+kbd { display: inline-block; min-width: 22px; padding: 2px 7px; text-align: center; font-family: var(--font); font-size: 11px; font-weight: 600; color: var(--text-0); background: var(--bg-3); border: 1px solid var(--border-hover); border-radius: 5px; line-height: 1.5; box-shadow: 0 1px 0 var(--border); }

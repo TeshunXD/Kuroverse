@@ -939,12 +939,61 @@ document.addEventListener('click', e => {
   }
 });
 
+/* ---------- keyboard shortcuts overlay ---------- */
+function buildKeyboardHelp() {
+  if (document.getElementById('kbOverlay')) return;
+  const ic = n => `<span class="material-symbols-rounded">${n}</span>`;
+  const ov = document.createElement('div');
+  ov.id = 'kbOverlay';
+  ov.className = 'kb-overlay';
+  ov.innerHTML = `<div class="kb-card">
+    <div class="kb-head"><h3>Keyboard shortcuts</h3><button onclick="closeKeyboardHelp()" aria-label="Close">${ic('close')}</button></div>
+    <div class="kb-group"><h4>Player</h4><dl class="kb-list">
+      <dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play / pause</dd>
+      <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Seek 5 seconds</dd>
+      <dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Seek 10 seconds</dd>
+      <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Volume up / down</dd>
+      <dt><kbd>M</kbd></dt><dd>Mute / unmute</dd>
+      <dt><kbd>F</kbd></dt><dd>Fullscreen</dd>
+      <dt><kbd>C</kbd></dt><dd>Toggle subtitles</dd>
+      <dt><kbd>S</kbd></dt><dd>Skip intro / outro</dd>
+      <dt><kbd>N</kbd> / <kbd>P</kbd></dt><dd>Next / previous episode</dd>
+      <dt><kbd>&lt;</kbd> / <kbd>&gt;</kbd></dt><dd>Slower / faster playback</dd>
+      <dt><kbd>0</kbd> – <kbd>9</kbd></dt><dd>Jump to 0% – 90%</dd>
+      <dt><kbd>T</kbd></dt><dd>Theater mode</dd>
+      <dt><kbd>I</kbd></dt><dd>Picture-in-picture</dd>
+    </dl></div>
+    <div class="kb-group"><h4>Navigation</h4><dl class="kb-list">
+      <dt><kbd>/</kbd></dt><dd>Open search</dd>
+      <dt><kbd>Ctrl</kbd> + <kbd>K</kbd></dt><dd>Open search</dd>
+    </dl></div>
+    <div class="kb-group"><h4>General</h4><dl class="kb-list">
+      <dt><kbd>?</kbd></dt><dd>Show this help</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close panel / overlay</dd>
+    </dl></div>
+  </div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) closeKeyboardHelp(); });
+  document.body.appendChild(ov);
+}
+function toggleKeyboardHelp() {
+  buildKeyboardHelp();
+  const ov = document.getElementById('kbOverlay');
+  if (ov.classList.contains('open')) closeKeyboardHelp();
+  else requestAnimationFrame(() => ov.classList.add('open'));
+}
+function closeKeyboardHelp() {
+  const ov = document.getElementById('kbOverlay');
+  if (ov) ov.classList.remove('open');
+}
+
 /* ---------- keyboard ---------- */
 document.addEventListener('keydown', e => {
   if (Player.isOpen()) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   if (e.key === 'Escape' && document.body.classList.contains('sheet-open')) { e.preventDefault(); closeSheets(); return; }
-  if ((e.key === 'k' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !typing)) { e.preventDefault(); openSearch(); }
+  if (e.key === 'Escape' && document.querySelector('.kb-overlay.open')) { e.preventDefault(); closeKeyboardHelp(); return; }
+  if ((e.key === 'k' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !typing)) { e.preventDefault(); openSearch(); return; }
+  if (e.key === '?' && !typing) { e.preventDefault(); toggleKeyboardHelp(); }
 });
 
 // Keep keyboard focus inside an open sheet.
