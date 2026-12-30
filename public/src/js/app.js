@@ -55,7 +55,13 @@ document.fonts?.ready.then(() => { syncNav(router.path); moveInk(document); });
 
 addEventListener('scroll', () => {
   document.body.classList.toggle('scrolled', scrollY > 24);
+  const btn = document.getElementById('scrollTop');
+  if (btn) btn.classList.toggle('visible', scrollY > 600);
 }, { passive: true });
+
+document.getElementById('scrollTop')?.addEventListener('click', () => {
+  scrollTo({ top: 0, behavior: 'smooth' });
+});
 
 async function goRandom() {
   try {

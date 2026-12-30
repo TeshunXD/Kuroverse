@@ -987,6 +987,40 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
   .nu-list .muted { flex: 1; }
 }
 @media (max-width: 350px) { .top-actions:has(#topLogin:not([hidden])) [aria-label="Random anime"] { display: none; } }
+/* ---------- scroll-to-top ---------- */
+.scroll-top {
+  position: fixed; bottom: 24px; right: 24px; z-index: 90;
+  width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--border);
+  background: rgba(14, 14, 15, .7); color: var(--text-1); cursor: pointer;
+  display: grid; place-items: center; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  opacity: 0; transform: translateY(12px); transition: opacity .3s, transform .3s, background .2s, border-color .2s, color .2s;
+  pointer-events: none;
+}
+.scroll-top.visible { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.scroll-top:hover { background: rgba(14, 14, 15, .92); border-color: var(--border-hover); color: var(--accent); }
+.scroll-top .material-symbols-rounded { font-size: 22px; }
+
+/* ---------- hover preview card ---------- */
+.hover-preview {
+  position: fixed; z-index: 150; width: 300px; max-width: calc(100vw - 24px);
+  background: var(--bg-2); border: 1px solid var(--border-hover); border-radius: 12px;
+  padding: 14px; box-shadow: var(--shadow-modal); pointer-events: none;
+  opacity: 0; transition: opacity .2s;
+  font: 400 12.5px/1.5 var(--font); color: var(--text-1);
+}
+.hover-preview.visible { opacity: 1; }
+.hover-preview-title { font-size: 14px; font-weight: 600; color: var(--text-0); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hover-preview-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 11px; color: var(--text-2); margin-bottom: 6px; }
+.hover-preview-genres { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.hover-preview-genres span { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: var(--bg-3); color: var(--text-1); }
+.hover-preview-score { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--accent); margin-bottom: 6px; }
+.hover-preview-score .material-symbols-rounded { font-size: 14px; }
+.hover-preview-synopsis { font-size: 11.5px; line-height: 1.5; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+@media (max-width: 600px) {
+  .scroll-top { bottom: calc(68px + env(safe-area-inset-bottom)); right: 16px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
