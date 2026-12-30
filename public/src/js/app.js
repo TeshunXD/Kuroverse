@@ -9,6 +9,7 @@ const ACCENTS = {
 };
 
 function applyAccent() {
+  if (document.documentElement.dataset.theme) return;
   const [hex] = ACCENTS[Store.settings.accent] || ACCENTS.peach;
   const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
   const s = document.documentElement.style;

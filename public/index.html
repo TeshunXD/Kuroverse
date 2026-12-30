@@ -162,8 +162,15 @@
 <script>
 // Theme switcher
 function setTheme(t) {
-  if (t) { document.documentElement.dataset.theme = t; localStorage.setItem('kv-theme', t); }
-  else { delete document.documentElement.dataset.theme; localStorage.removeItem('kv-theme'); }
+  var s = document.documentElement.style;
+  if (t) {
+    document.documentElement.dataset.theme = t; localStorage.setItem('kv-theme', t);
+    s.removeProperty('--accent'); s.removeProperty('--accent-rgb');
+    s.removeProperty('--accent-dim'); s.removeProperty('--accent-hover');
+  } else {
+    delete document.documentElement.dataset.theme; localStorage.removeItem('kv-theme');
+    if (window.applyAccent) applyAccent();
+  }
   if (window.Stars) Stars.sync();
   document.querySelectorAll('.theme-opt').forEach(function(b) {
     b.classList.toggle('active', (b.dataset.themeVal || '') === t);
