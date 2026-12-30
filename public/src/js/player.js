@@ -53,6 +53,20 @@ const Player = (() => {
   // Watch together (together.js) while in a room, else null. Its methods see what the user does first and return
   // true when they took care of it. What the room itself does goes through `remote`, which never calls them.
   let room = null;
+  let hlsLoading = null;
+
+  function loadHls() {
+    if (window.Hls) return Promise.resolve();
+    if (hlsLoading) return hlsLoading;
+    hlsLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js';
+      s.onload = resolve;
+      s.onerror = () => { hlsLoading = null; reject(new Error('Failed to load HLS.js')); };
+      document.head.appendChild(s);
+    });
+    return hlsLoading;
+  }
 
   // ---------- helpers ----------
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -573,7 +587,7 @@ const Player = (() => {
     else playEmbed(server, ptok, opts);
   }
 
-  function playNative(s, ptok, opts) {
+  async function playNative(s, ptok, opts) {
     S.mode = 'native';
     el.root.classList.add('is-native');
     el.root.classList.remove('is-embed');
@@ -587,6 +601,10 @@ const Player = (() => {
 
     S.timers.startup = setTimeout(() => { if (ptok === S.playToken) fail(s, 'timeout'); }, 25000);
     const v = el.video;
+    if (s.payload.type !== 'mp4') {
+      try { await loadHls(); } catch { /* fall through to native check */ }
+    }
+    if (ptok !== S.playToken) return;
     if (window.Hls && Hls.isSupported() && s.payload.type !== 'mp4') {
       const policy = (ttfb, total, retries) => ({
         default: {
