@@ -374,6 +374,7 @@
   .kp-skip, .kp-next { right: 10px; bottom: 74px; }
   .kp-menu { right: 8px; left: 8px; width: auto; bottom: 64px; }
   .kp.ui .kp-subs-bottom, .kp.is-paused .kp-subs-bottom { transform: translateY(-48px); }
+  .kp-controls { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .kp *, .kp *::before, .kp *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

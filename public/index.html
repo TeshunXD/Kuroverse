@@ -164,6 +164,7 @@
 function setTheme(t) {
   if (t) { document.documentElement.dataset.theme = t; localStorage.setItem('kv-theme', t); }
   else { delete document.documentElement.dataset.theme; localStorage.removeItem('kv-theme'); }
+  if (window.Stars) Stars.sync();
   document.querySelectorAll('.theme-opt').forEach(function(b) {
     b.classList.toggle('active', (b.dataset.themeVal || '') === t);
   });
