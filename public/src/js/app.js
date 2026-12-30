@@ -196,7 +196,8 @@ pal.body.addEventListener('click', e => {
 function openProfile(focus = '.drawer-close') {
   if (!syncUI.work) Object.assign(syncUI, { view: '', text: '', found: null, error: '' });
   // A list being read, or waiting for an answer, stays where it was.
-  if (!importUI.run && !importUI.list) Object.assign(importUI, { view: '', text: '', error: '' });
+  // Restore from sessionStorage if the import state was lost (e.g. tab switch / refresh).
+  if (!importUI.run && !importUI.list && !restoreImportFromSession()) Object.assign(importUI, { view: '', text: '', error: '' });
   if (!acctUI.work && acctUI.view !== 'code' && !focus.startsWith('#acctSec')) Object.assign(acctUI, { view: '', error: '' });
   if (!pushUI.work) Object.assign(pushUI, { error: '', note: '', ready: pushUI.ready || null });
   drawProfile();
@@ -281,7 +282,7 @@ function drawProfile() {
 document.getElementById('profileBody').addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'malFile') { if (t.files[0]) readList('mal', t.files[0]); t.value = ''; return; }
-  if (t.dataset.importhand !== undefined) { importUI.override = t.checked; drawImport('[data-importhand]'); return; }
+  if (t.dataset.importhand !== undefined) { importUI.override = t.checked; saveImportToSession(); drawImport('[data-importhand]'); return; }
   if (t.dataset.pushplanned !== undefined) { Push.setPlanned(t.checked); return; }
   if (t.id === 'backupFile') { if (t.files[0]) readBackup(t.files[0]); t.value = ''; return; }
   if (t.dataset.pref) Store.setPref(t.dataset.pref, t.checked);
@@ -604,6 +605,29 @@ document.addEventListener('synclink', () => setTimeout(openSyncLink));
 // and `list` is what was read, waiting for the user to look it over.
 const importUI = { view: '', text: '', error: '', run: null, step: '', done: 0, total: 0, wait: 0, list: null, override: false, saving: false };
 
+const IMPORT_STORAGE_KEY = 'kv-import';
+function saveImportToSession() {
+  if (!importUI.list) return;
+  try {
+    const { from, name, items, unmatched } = importUI.list;
+    sessionStorage.setItem(IMPORT_STORAGE_KEY, JSON.stringify({ from, name, items, unmatched, override: importUI.override, view: importUI.view, text: importUI.text }));
+  } catch (_) { /* quota exceeded — carry on without persistence */ }
+}
+function clearImportSession() { try { sessionStorage.removeItem(IMPORT_STORAGE_KEY); } catch (_) {} }
+function restoreImportFromSession() {
+  try {
+    const raw = sessionStorage.getItem(IMPORT_STORAGE_KEY);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!data?.items?.length) { clearImportSession(); return false; }
+    importUI.list = { from: data.from, name: data.name, items: data.items, unmatched: data.unmatched || [] };
+    importUI.override = !!data.override;
+    importUI.view = data.view || '';
+    importUI.text = data.text || '';
+    return true;
+  } catch (_) { clearImportSession(); return false; }
+}
+
 const num = n => n.toLocaleString();
 // Long lists of names stay folded, and scroll when opened.
 const namesHTML = (label, names) => `<details class="imp-names"><summary>${label}</summary><ul tabindex="0" aria-label="Titles">${names.map(n => `<li dir="auto">${n}</li>`).join('')}</ul></details>`;
@@ -711,6 +735,7 @@ const syncFirst = () => (Sync.isOn() ? Promise.race([Sync.run(), new Promise(r =
 // `now` saves it without the summary: a list that was looked over once before, and nothing is ever removed.
 async function readList(kind, source, now) {
   importUI.run?.abort();
+  clearImportSession();
   const run = new AbortController(), mine = () => importUI.run === run;
   setImportUI({ run, step: kind, done: 0, total: 0, wait: 0, list: null, override: false, view: now ? '' : kind, text: kind === 'anilist' ? source : '' }, 'h4');
   const step = change => { if (mine()) { Object.assign(importUI, change); drawImportStep(); } };
@@ -728,6 +753,7 @@ async function readList(kind, source, now) {
       return;
     }
     setImportUI({ run: null, list }, 'h4');
+    saveImportToSession();
     if (!document.querySelector('#profileSheet.open')) toast('Your list is ready. Open Profile to finish the import');
   } catch (err) {
     if (!mine()) return;
@@ -748,6 +774,7 @@ async function importAction(act) {
     importUI.run = null;
     run?.abort();
     // From a running import back to where it started, from anywhere else back to the beginning.
+    clearImportSession();
     setImportUI({ list: null, ...(run ? null : { view: '', text: '' }) }, run ? (view === 'mal' ? '[data-import="file"]' : '#importUser') : `[data-import="${view || 'anilist'}"]`);
     return;
   }
@@ -759,6 +786,7 @@ async function importAction(act) {
     if (importUI.list.from === 'AniList') Account.setAnilist(importUI.list.name);
     if (!Account.isOn()) Account.setAsked(false); // the library then offers one
     Object.assign(importUI, { view: '', text: '', list: null, saving: false, override: false });
+    clearImportSession();
     router.go('/library/watchlist'); // also closes the drawer
     toast(`${count(n, 'show')} imported`);
   } catch (err) {
