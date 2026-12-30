@@ -140,9 +140,40 @@ async function renderHome(params, query, tok) {
   rows.push(`<section class="row"><header class="row-head"><div><h2>Genres</h2></div><a class="row-more" href="#/genres">View all</a></header>
     <div class="genre-strip">${GENRES.map(g => `<a class="chip" href="#/browse?genres=${encodeURIComponent(g)}">${esc(g)}</a>`).join('')}</div></section>`);
 
-  beginPage(`${heroHTML(home.trending.slice(0, 8))}<div class="wrap rows">${rows.join('')}</div>`, 'is-home');
+  // Stats counter section
+  const statsHTML = `<section class="stats-counter" aria-label="Site stats">
+    <div class="stat-item"><span class="stat-num" data-count="1000">0</span><span class="stat-label">Anime Series</span></div>
+    <div class="stat-item"><span class="stat-num" data-count-text="Free">Free</span><span class="stat-label">Zero Paywalls</span></div>
+    <div class="stat-item"><span class="stat-num" data-count-text="1080p">1080p</span><span class="stat-label">Max Quality</span></div>
+    <div class="stat-item"><span class="stat-num" data-count-text="24/7">24/7</span><span class="stat-label">Always Available</span></div>
+  </section>`;
+
+  // Trending marquee from actual data
+  const marqueeItems = home.trending.slice(0, 12).map(m => {
+    const en = getTitle(m);
+    const jp = m.title?.romaji && m.title.romaji !== en ? m.title.romaji : '';
+    return jp ? `${esc(en)} <span class="dot">\u00b7</span> ${esc(jp)}` : esc(en);
+  }).join('</span><span>');
+  const marqueeHTML = `<div class="marquee-wrap" aria-hidden="true"><div class="marquee-track"><span>${marqueeItems}</span><span>${marqueeItems}</span></div></div>`;
+
+  // Feature showcase section
+  const featuresHTML = `<section class="features-section wrap" aria-label="Features">
+    <h2>What you get</h2>
+    <p>Everything built in, nothing held back.</p>
+    <div class="features-grid">
+      <div class="feature-card">${icon('group')}<h3>Watch Together</h3><p>Sync viewing with friends in real time</p></div>
+      <div class="feature-card">${icon('devices')}<h3>Cross-Device Sync</h3><p>Pick up where you left off on any device</p></div>
+      <div class="feature-card">${icon('subtitles')}<h3>Multi-Language Subs</h3><p>Automatic subtitle language detection</p></div>
+      <div class="feature-card">${icon('sync')}<h3>AniList Integration</h3><p>Sync your anime list and progress</p></div>
+      <div class="feature-card">${icon('notifications_active')}<h3>Episode Alerts</h3><p>Get notified when new episodes drop</p></div>
+      <div class="feature-card">${icon('auto_awesome')}<h3>Smart Recommendations</h3><p>Personalized picks based on your taste</p></div>
+    </div>
+  </section>`;
+
+  beginPage(`${heroHTML(home.trending.slice(0, 8))}${statsHTML}${marqueeHTML}<div class="wrap rows">${rows.join('')}</div>${featuresHTML}`, 'is-home');
   initHero(home.trending.slice(0, 8), tok);
   initRows(app);
+  initStatsCounter();
 
   // Skip the redraw when nothing changed, so images and scroll position stay put.
   const fill = (slotId, html) => {
@@ -328,6 +359,30 @@ function initRows(scope) {
     t.addEventListener('scroll', sync, { passive: true });
     requestAnimationFrame(sync);
   });
+}
+
+// Animate stat numbers when they scroll into view.
+function initStatsCounter() {
+  const nums = app.querySelectorAll('.stat-num[data-count]');
+  if (!nums.length) return;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const io = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      if (!e.isIntersecting) return;
+      io.unobserve(e.target);
+      const el = e.target, target = Number(el.dataset.count);
+      if (reduce) { el.textContent = target.toLocaleString() + '+'; return; }
+      const dur = 2000, start = performance.now();
+      (function tick(now) {
+        const t = Math.min((now - start) / dur, 1);
+        const ease = 1 - Math.pow(1 - t, 3);
+        el.textContent = Math.floor(ease * target).toLocaleString() + (t >= 1 ? '+' : '');
+        if (t < 1) requestAnimationFrame(tick);
+      })(start);
+    });
+  }, { threshold: 0.3 });
+  nums.forEach(n => io.observe(n));
+  Page.cleanup.push(() => io.disconnect());
 }
 
 /* ---------------- FOR YOU ---------------- */
