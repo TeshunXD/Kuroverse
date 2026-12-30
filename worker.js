@@ -5,6 +5,7 @@ import { handleAccount } from './account.js';
 export { Room };
 
 const KUROTO = 'https://kuroto-production.up.railway.app';
+const ANIVAULT = 'https://anivault-api-production.up.railway.app';
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -14,11 +15,73 @@ const JSON_HEADERS = {
 const json = (body, status = 200, extra = {}) =>
   new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...extra } });
 
+// Base64url-encode a JSON object into the /e/ format the frontend expects.
+function encodeSource(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let b64 = '';
+  for (let i = 0; i < bytes.length; i++) b64 += String.fromCharCode(bytes[i]);
+  return '/e/' + btoa(b64).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// Fetch Anivault episode list and normalise it to Kuroto's format.
+async function anivaultEpisodes(anilistId) {
+  const res = await fetch(`${ANIVAULT}/api/episodes?anilistId=${anilistId}`, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!Array.isArray(data?.episodes)) return null;
+  return {
+    source: data.source || 'anivault',
+    malId: data.malId || null,
+    episodes: data.episodes.map(e => ({
+      number: e.num ?? e.number,
+      title: e.title || '',
+      airDate: '', thumbnail: '', filler: false, recap: false, overview: '',
+    })),
+  };
+}
+
+// Fetch Anivault stream and normalise it to Kuroto's keyed-source format.
+async function anivaultStream(anilistId, ep) {
+  const sources = ['anikoto', 'animeheaven', 'megaplay', 'desidub'];
+  for (const src of sources) {
+    for (const mode of ['sub', 'dub']) {
+      try {
+        const res = await fetch(`${ANIVAULT}/api/watch/${src}/${anilistId}/${ep}/${mode}`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!res.ok) continue;
+        const d = await res.json();
+        if (!d.m3u8) continue;
+        const stream = d.hlsProxyUrl || d.m3u8;
+        const subs = Array.isArray(d.subtitles)
+          ? d.subtitles.map(s => ({ url: s.url, label: s.label || s.lang || 'Unknown', lang: s.lang || '', default: !!s.default }))
+          : [];
+        const intro = d.intro && d.intro.start != null && d.intro.end != null
+          ? { start: d.intro.start, end: d.intro.end, title: 'Intro' } : undefined;
+        const outro = d.outro && d.outro.start != null && d.outro.end != null
+          ? { start: d.outro.start, end: d.outro.end, title: 'Outro' } : undefined;
+        const payload = { stream, subs, ...(intro && { intro }), ...(outro && { outro }) };
+        const encoded = encodeSource(payload);
+        const cat = mode === 'dub' ? 'dub' : 'h-sub';
+        const serverName = `${src}-${d.server || 'default'}`;
+        return { [cat]: { [serverName]: encoded } };
+      } catch { /* try next */ }
+    }
+  }
+  return null;
+}
+
 async function handleWatch(url) {
   // /api/watch/:id  or  /api/watch/:id/:ep
   const m = url.pathname.match(/^\/api\/watch\/(\d+)(?:\/(\d+(?:\.\d+)?))?\/?$/);
   if (!m) return json({ error: 'not found' }, 404);
   const ttl = m[2] ? 300 : 1800;
+
+  // Try Kuroto first.
   let upstream;
   try {
     upstream = await fetch(`${KUROTO}/api/watch/${m[1]}${m[2] ? '/' + m[2] : ''}`, {
@@ -27,11 +90,34 @@ async function handleWatch(url) {
       cf: { cacheTtl: ttl, cacheEverything: true },
     });
   } catch {
-    return json({ error: 'upstream unreachable' }, 502);
+    upstream = null;
   }
-  const headers = new Headers(JSON_HEADERS);
-  headers.set('Cache-Control', upstream.ok ? `public, max-age=${ttl}` : 'no-store');
-  return new Response(upstream.body, { status: upstream.status, headers });
+
+  if (upstream?.ok) {
+    const headers = new Headers(JSON_HEADERS);
+    headers.set('Cache-Control', `public, max-age=${ttl}`);
+    return new Response(upstream.body, { status: upstream.status, headers });
+  }
+
+  // Kuroto failed — try Anivault as fallback.
+  try {
+    let body;
+    if (!m[2]) {
+      // Episode list
+      body = await anivaultEpisodes(m[1]);
+    } else {
+      // Stream
+      body = await anivaultStream(m[1], m[2]);
+    }
+    if (body) {
+      const headers = new Headers(JSON_HEADERS);
+      headers.set('Cache-Control', `public, max-age=${ttl}`);
+      return json(body);
+    }
+  } catch { /* fall through */ }
+
+  // Both failed.
+  return json({ error: 'upstream unreachable' }, 502);
 }
 
 /* ---------- sync between devices ---------- */
