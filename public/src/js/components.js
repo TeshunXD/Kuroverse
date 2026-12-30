@@ -313,6 +313,76 @@ function toast(msg) {
   t._timer = setTimeout(() => t.classList.remove('show'), 2400);
 }
 
+/* ---------- hover preview cards ---------- */
+(function initHoverPreview() {
+  if (!window.matchMedia('(pointer: fine)').matches) return;
+  const el = document.getElementById('hoverPreview');
+  if (!el) return;
+  let hoverTimer = 0, activeCard = null;
+
+  function show(card) {
+    const href = card.getAttribute('href') || '';
+    const match = href.match(/#\/anime\/(\d+)/);
+    if (!match) return;
+    const id = Number(match[1]);
+
+    // Gather data from DOM first
+    const title = card.querySelector('.card-title')?.textContent || '';
+    const meta = card.querySelector('.card-meta')?.textContent || '';
+    const scoreEl = card.querySelector('.badge-score');
+    const score = scoreEl ? scoreEl.textContent.replace(/^\s*star\s*/, '').trim() : '';
+
+    // Try to get richer data from cache
+    const cached = Store._cache.get(`detail-${id}`)?.data || (typeof Track !== 'undefined' && Track.known ? Track.known(id) : null);
+    const genres = cached?.genres?.slice(0, 4) || [];
+    const synopsis = cached?.description?.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() || '';
+    const status = cached ? statusLabel(cached.status) : '';
+
+    el.innerHTML = `
+      <div class="hover-preview-title">${esc(title)}</div>
+      <div class="hover-preview-meta">${esc(meta)}${status ? ` &middot; ${esc(status)}` : ''}</div>
+      ${genres.length ? `<div class="hover-preview-genres">${genres.map(g => `<span>${esc(g)}</span>`).join('')}</div>` : ''}
+      ${score ? `<div class="hover-preview-score"><span class="material-symbols-rounded" aria-hidden="true">star</span>${esc(score)}</div>` : ''}
+      ${synopsis ? `<div class="hover-preview-synopsis">${esc(synopsis)}</div>` : ''}`;
+
+    // Position above or below the card
+    const r = card.getBoundingClientRect();
+    const pw = 300, ph = el.scrollHeight || 160;
+    el.hidden = false;
+    const above = r.top > ph + 12;
+    let top = above ? r.top - ph - 8 : r.bottom + 8;
+    let left = r.left + r.width / 2 - pw / 2;
+    left = Math.max(8, Math.min(left, innerWidth - pw - 8));
+    top = Math.max(8, Math.min(top, innerHeight - ph - 8));
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    requestAnimationFrame(() => el.classList.add('visible'));
+  }
+
+  function hide() {
+    clearTimeout(hoverTimer);
+    hoverTimer = 0;
+    activeCard = null;
+    el.classList.remove('visible');
+    setTimeout(() => { if (!el.classList.contains('visible')) el.hidden = true; }, 200);
+  }
+
+  document.addEventListener('pointerenter', e => {
+    const card = e.target.closest?.('a.card');
+    if (!card) return;
+    activeCard = card;
+    hoverTimer = setTimeout(() => show(card), 400);
+  }, true);
+
+  document.addEventListener('pointerleave', e => {
+    if (e.target.closest?.('a.card') === activeCard || e.target === activeCard) hide();
+  }, true);
+
+  // Hide on scroll or navigation
+  addEventListener('scroll', hide, { passive: true });
+  document.addEventListener('route', hide);
+})();
+
 function timeAgo(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return 'just now';
