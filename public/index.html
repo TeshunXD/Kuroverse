@@ -19,6 +19,10 @@
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..500,0..1,0&display=block" rel="stylesheet">
 <link rel="stylesheet" href="src/css/style.css">
 <link rel="stylesheet" href="src/css/player.css">
+<script>
+// Apply saved theme before first paint to prevent flash
+(function(){var t=localStorage.getItem('kv-theme');if(t&&['midnight','ocean','sakura'].includes(t))document.documentElement.dataset.theme=t;})();
+</script>
 </head>
 <body>
 <canvas id="stars" aria-hidden="true"></canvas>
@@ -40,6 +44,18 @@
       <button class="top-search" onclick="openSearch()" aria-label="Search">
         <span class="material-symbols-rounded" aria-hidden="true">search</span><span class="ts-label">Search</span><kbd>/</kbd>
       </button>
+      <div class="theme-picker">
+        <button class="icon-btn" onclick="toggleThemeMenu()" aria-label="Change theme" title="Change theme">
+          <span class="material-symbols-rounded" aria-hidden="true">palette</span>
+        </button>
+        <div class="theme-menu" id="themeMenu">
+          <div class="theme-menu-label">Theme</div>
+          <button class="theme-opt" data-theme-val="" onclick="setTheme('')"><span class="theme-swatch" style="background:#ffd5b0"></span>Default</button>
+          <button class="theme-opt" data-theme-val="midnight" onclick="setTheme('midnight')"><span class="theme-swatch" style="background:#b89cff"></span>Midnight</button>
+          <button class="theme-opt" data-theme-val="ocean" onclick="setTheme('ocean')"><span class="theme-swatch" style="background:#7cc4f0"></span>Ocean</button>
+          <button class="theme-opt" data-theme-val="sakura" onclick="setTheme('sakura')"><span class="theme-swatch" style="background:#f0a0b8"></span>Sakura</button>
+        </div>
+      </div>
       <button class="icon-btn" onclick="goRandom()" aria-label="Random anime" title="Random anime">
         <span class="material-symbols-rounded" aria-hidden="true">casino</span>
       </button>
@@ -129,5 +145,34 @@
 <script src="src/js/pages.js" defer></script>
 <script src="src/js/accountpanel.js" defer></script>
 <script src="src/js/app.js" defer></script>
+<script>
+// Theme switcher
+function setTheme(t) {
+  if (t) { document.documentElement.dataset.theme = t; localStorage.setItem('kv-theme', t); }
+  else { delete document.documentElement.dataset.theme; localStorage.removeItem('kv-theme'); }
+  document.querySelectorAll('.theme-opt').forEach(function(b) {
+    b.classList.toggle('active', (b.dataset.themeVal || '') === t);
+  });
+  var m = document.getElementById('themeMenu');
+  if (m) m.classList.remove('open');
+}
+function toggleThemeMenu() {
+  var m = document.getElementById('themeMenu');
+  if (m) m.classList.toggle('open');
+}
+// Mark active on load
+(function() {
+  var cur = localStorage.getItem('kv-theme') || '';
+  document.querySelectorAll('.theme-opt').forEach(function(b) {
+    b.classList.toggle('active', (b.dataset.themeVal || '') === cur);
+  });
+  // Close menu on outside click
+  document.addEventListener('click', function(e) {
+    var p = document.querySelector('.theme-picker');
+    var m = document.getElementById('themeMenu');
+    if (p && m && !p.contains(e.target)) m.classList.remove('open');
+  });
+})();
+</script>
 </body>
 </html>
