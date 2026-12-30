@@ -124,8 +124,8 @@ kbd {
 #stars { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
 .topbar, #app, .foot { position: relative; z-index: 1; }
 #app { flex: 1; outline: none; }
-#app.enter { animation: pageIn .38s var(--ease); }
-@keyframes pageIn { from { opacity: 0; transform: translateY(6px); } }
+#app.enter { animation: pageIn .3s var(--ease); }
+@keyframes pageIn { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
 
 .skip-link { position: fixed; left: 12px; top: -60px; z-index: 400; background: var(--accent); color: var(--on-accent); padding: 8px 14px; border-radius: 999px; }
 .skip-link:focus { top: 12px; }
@@ -333,7 +333,7 @@ a.chip:hover, button.chip:hover { border-color: var(--border-hover); color: var(
 .row-wrap { position: relative; }
 .row-track {
   display: grid; grid-auto-flow: column; grid-auto-columns: clamp(128px, 12.5vw, 176px); gap: 16px;
-  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none;
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; -webkit-overflow-scrolling: touch;
   margin: 0 calc(var(--pad) * -1); padding: 4px var(--pad) 6px; scroll-padding-inline: var(--pad);
 }
 .row-track::-webkit-scrollbar { display: none; }
@@ -936,9 +936,11 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 @media (max-width: 640px) {
   .stats-counter { grid-template-columns: repeat(2, 1fr); gap: 28px 16px; padding: 36px var(--pad); }
   .features-grid { grid-template-columns: 1fr; }
-  .hero { padding-top: calc(var(--nav-h) + 30px); }
-  .hero-deck { height: 250px; }
-  .hero-copy { min-height: 230px; }
+  .hero { padding-top: calc(var(--nav-h) + 30px); padding-bottom: 20px; }
+  .hero-deck { height: 280px; }
+  .hero-copy { min-height: 240px; margin-top: 36px; }
+  .hero-title { -webkit-line-clamp: 3; }
+  .hero-actions .btn { min-height: 44px; padding-inline: 18px; }
   .hero-search .btn span:not(.material-symbols-rounded) { display: none; }
   .hero-search .btn { width: 48px; padding: 0; }
   .rows { gap: 36px; }

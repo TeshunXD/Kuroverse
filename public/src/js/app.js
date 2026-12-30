@@ -823,19 +823,39 @@ const Stars = (() => {
   const c = document.getElementById('stars');
   const ctx = c.getContext('2d');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const isMobile = () => innerWidth <= 640;
   let stars = [], raf = 0, w = 0, h = 0, dpr = 1, last = 0;
+
+  /* Theme-aware star colours */
+  const themeColors = {
+    default:  { base: '#f0e0d0', bright: '#ffd5b0', glow: 'rgba(255,213,176,' },
+    midnight: { base: '#c8b0ff', bright: '#b89cff', glow: 'rgba(184,156,255,' },
+    ocean:    { base: '#90c8f0', bright: '#7cc4f0', glow: 'rgba(124,196,240,' },
+    sakura:   { base: '#f0b0c0', bright: '#f0a0b8', glow: 'rgba(240,160,184,' },
+  };
+
+  function getColors() {
+    const t = document.documentElement.dataset.theme || 'default';
+    return themeColors[t] || themeColors.default;
+  }
 
   function size() {
     dpr = Math.min(2, devicePixelRatio || 1);
     w = innerWidth; h = innerHeight;
     c.width = w * dpr; c.height = h * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const n = Math.round(Math.min(140, (w * h) / 11000));
-    stars = Array.from({ length: n }, () => ({
-      x: Math.random() * w, y: Math.random() * h,
-      r: Math.random() < 0.85 ? 0.6 + Math.random() * 0.5 : 1.1 + Math.random() * 0.6,
-      v: 4 + Math.random() * 10, ph: Math.random() * Math.PI * 2, tw: 0.4 + Math.random() * 1.2
-    }));
+    const maxStars = isMobile() ? 50 : 90;
+    const n = Math.round(Math.min(maxStars, (w * h) / 14000));
+    stars = Array.from({ length: n }, (_, i) => {
+      /* 3-4 "bright" stars, rest normal */
+      const isBright = i < (isMobile() ? 2 : 3);
+      return {
+        x: Math.random() * w, y: Math.random() * h,
+        r: isBright ? 1.8 + Math.random() * 0.8 : 0.8 + Math.random() * 0.7,
+        v: 3 + Math.random() * 8, ph: Math.random() * Math.PI * 2,
+        tw: 0.3 + Math.random() * 1.4, bright: isBright
+      };
+    });
   }
 
   function frame(t) {
@@ -843,14 +863,28 @@ const Stars = (() => {
     const dt = Math.min(0.05, (t - (last || t)) / 1000);
     last = t;
     ctx.clearRect(0, 0, w, h);
+    const col = getColors();
     for (const s of stars) {
       s.y += s.v * dt;
       s.x += s.v * 0.25 * dt;
-      if (s.y > h + 2) { s.y = -2; s.x = Math.random() * w; }
-      if (s.x > w + 2) s.x = -2;
-      const a = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(s.ph + t / 1000 * s.tw));
-      ctx.globalAlpha = a;
-      ctx.fillStyle = '#e8e4dc';
+      if (s.y > h + 4) { s.y = -4; s.x = Math.random() * w; }
+      if (s.x > w + 4) s.x = -4;
+      const twinkle = 0.5 + 0.5 * Math.sin(s.ph + t / 1000 * s.tw);
+      if (s.bright) {
+        /* soft glow behind bright stars */
+        const ga = 0.08 + 0.12 * twinkle;
+        ctx.globalAlpha = ga;
+        ctx.fillStyle = col.glow + '0.6)';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r * 3, 0, Math.PI * 2);
+        ctx.fill();
+        /* bright core */
+        ctx.globalAlpha = 0.5 + 0.4 * twinkle;
+        ctx.fillStyle = col.bright;
+      } else {
+        ctx.globalAlpha = 0.2 + 0.4 * twinkle;
+        ctx.fillStyle = col.base;
+      }
       ctx.beginPath();
       ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
       ctx.fill();
@@ -859,7 +893,24 @@ const Stars = (() => {
 
   function drawStill() {
     ctx.clearRect(0, 0, w, h);
-    for (const s of stars) { ctx.globalAlpha = 0.35; ctx.fillStyle = '#e8e4dc'; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill(); }
+    const col = getColors();
+    for (const s of stars) {
+      if (s.bright) {
+        ctx.globalAlpha = 0.12;
+        ctx.fillStyle = col.glow + '0.6)';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r * 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = col.bright;
+      } else {
+        ctx.globalAlpha = 0.35;
+        ctx.fillStyle = col.base;
+      }
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   function sync() {
