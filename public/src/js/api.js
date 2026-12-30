@@ -367,7 +367,7 @@ const AL = {
 // Kuroto streaming API. JSON goes through our Worker (/api/*); media is loaded
 // straight from Kuroto's proxy, which already sends CORS headers.
 const Kuroto = {
-  base: 'https://kuroto.vercel.app',
+  base: 'https://kuroto-production.up.railway.app',
 
   abs(url) {
     return /^https?:\/\//i.test(url) ? url : this.base + url;

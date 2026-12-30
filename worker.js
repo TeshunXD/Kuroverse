@@ -4,7 +4,7 @@ import { handleAccount } from './account.js';
 
 export { Room };
 
-const KUROTO = 'https://kuroto.vercel.app';
+const KUROTO = 'https://kuroto-production.up.railway.app';
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
