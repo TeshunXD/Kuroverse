@@ -8,7 +8,7 @@ export async function onRequest({ request, params }) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: cors });
 
-  const base = 'https://kuroto.vercel.app/api';
+  const base = 'https://kuroto-production.up.railway.app/api';
   const path = Array.isArray(params.path) ? params.path.join('/') : (params.path || '');
   const url = new URL(request.url);
   const target = `${base}/${path}${url.search}`;

@@ -162,7 +162,7 @@ const AL = {
 
 // Kuroto streaming API
 const Kuroto = {
-  base: 'https://kuroto.vercel.app',
+  base: 'https://kuroto-production.up.railway.app',
 
   get available() { return true; },
 
