@@ -922,7 +922,15 @@ async function renderDetail({ id }, query, tok) {
     const sub = cats.filter(([k]) => !/dub/i.test(k));
     const dub = cats.filter(([k]) => /dub/i.test(k));
     const subLangs = new Set();
-    sub.forEach(([, v]) => Object.values(v).forEach(src => (Kuroto.decode(src)?.subs || []).forEach(s => s.label && subLangs.add(String(s.label).replace(/\s*\d+$/, '')))));
+    // Kuroto labels every track English. Where a label repeats, go by the language in the file's name instead.
+    sub.forEach(([, v]) => Object.values(v).forEach(src => {
+      const subs = Kuroto.decode(src)?.subs || [];
+      for (const s of subs) {
+        const shared = subs.filter(x => x.label === s.label).length > 1;
+        const name = shared ? Subs.NAMES[Subs.file(Kuroto.abs(s.url || '')).lang] : s.label;
+        if (name) subLangs.add(String(name));
+      }
+    }));
     box.innerHTML = `<h2 class="h-sm">Audio and subtitles</h2>
       ${cats.length ? `<div class="src-pills">
         ${sub.length ? `<span class="chip">${icon('subtitles')}Japanese audio, subtitled</span>` : ''}

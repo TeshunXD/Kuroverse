@@ -4,7 +4,7 @@ Anime browsing and streaming site. Catalog data comes from the public AniList AP
 
 ## How it's served
 
-A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies only `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. It also keeps accounts at `/api/account` (`account.js`, see [Accounts](#accounts)), stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)), runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)) and sends notifications for new episodes (`push.js`, `/api/push`, see [New episode notifications](#new-episode-notifications)). Every other `/api/*` path returns 404.
+A Cloudflare Worker (`worker.js`) serves the static site in `public/` and proxies `/api/watch/:id` and `/api/watch/:id/:ep` to Kuroto, with caching, so the browser avoids CORS. `/api/anivault/:id/:ep` returns Anivault's sources for an episode in the same format, and `/api/watch` uses Anivault too when Kuroto fails. It also keeps accounts at `/api/account` (`account.js`, see [Accounts](#accounts)), stores synced data at `/api/sync` (see [Sync between devices](#sync-between-devices)), runs watch-together rooms at `/api/room` (`rooms.js`, see [Watch together](#watch-together)) and sends notifications for new episodes (`push.js`, `/api/push`, see [New episode notifications](#new-episode-notifications)). Every other `/api/*` path returns 404.
 
 Pushing to `main` deploys automatically. The repository is connected in Cloudflare under Workers & Pages → kuroverse → Settings → Build.
 
@@ -255,6 +255,8 @@ Phones: open the site and choose Install app (Android) or Share → Add to Home 
 
 - **One player.** It picks a source for you (Auto) and quietly moves to the next one if a source fails at startup or mid-episode, keeping your place. While that happens you only see "Loading episode N". The **Source** button under the video shows what is playing and why any other source was skipped, lets you pin a source, and has "Try another source".
 - **Direct HLS streams** (HD sources) use the built-in controls: quality, audio language, subtitles (SRT/VTT/ASS), subtitle size/background/timing, speed, skip intro/outro, chapters on the seek bar, resume, auto next, PiP, theater mode, fullscreen, keyboard shortcuts (press `?`) and touch gestures.
+- **Anivault** sources are added to the menu when they arrive, after Kuroto's and before the embeds. The player only waits for them when Kuroto has nothing, takes over 8 seconds, or the person picked Anivault before.
+- **Subtitle languages** are worked out from the text of the files (`subs.js`) when tracks share a name, because Kuroto calls every track English. English dialogue is picked by itself; tracks with only signs and songs are named as such.
 - **MegaPlay** plays under our own controls. Its frame takes no input, so its control bar stays hidden, and our play/pause, seek bar, ±10s, mute, fullscreen, theater, keyboard shortcuts, resume, Skip intro/outro (with the same times as the HD streams), auto skip and auto next drive it through its player API. If it reports a playback error, the player moves to the next source. If a phone blocks our play command, taps go through to the video until it starts. It has no API for volume level, speed, quality or subtitle choice, so those buttons are hidden for it.
 - **Other embeds** (VidNest etc.) have no API, so they use their own controls; episode navigation, source choice and SUB/DUB still work around them.
 

@@ -395,6 +395,11 @@ const Kuroto = {
     return this.getJSON(`/api/watch/${anilistId}/${ep}`);
   },
 
+  // Anivault's sources for an episode, in the same format.
+  anivault(anilistId, ep) {
+    return this.getJSON(`/api/anivault/${anilistId}/${ep}`, 20000);
+  },
+
   // Episode list -> [{ number, title, thumbnail, filler, recap, airDate }], one per number.
   // Kuroto's list comes from TVDB. When it holds a main season plus specials, the first
   // entry for each number is the main episode. When TVDB numbers every arc from 1 again

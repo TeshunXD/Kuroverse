@@ -37,10 +37,10 @@ const Player = (() => {
   const S = {
     open: false, token: 0, playToken: 0,
     animeId: null, media: null, ep: 1, episodes: [],
-    servers: [], lang: 'sub', current: null, mode: null,
+    servers: [], serverId: 0, lang: 'sub', current: null, mode: null,
     hls: null, payload: null, marks: {}, startAt: 0,
     started: false, ended: false, retries: { net: 0, media: 0 }, skipped: { intro: false, outro: false },
-    subTracks: [], subIdx: -1, cues: [], subsVisible: true, subDelay: 0, subKey: '',
+    subTracks: [], subIdx: -1, subWait: false, subCheck: null, subCtrl: null, subLoads: new Map(), cues: [], subsVisible: true, subDelay: 0, subKey: '',
     embedTime: null, lastSave: 0, timers: {}, waiters: new Set(),
     menu: null, epFilter: '', epRange: -1, scrub: null, raf: 0, lastSec: -1,
     applyingPrefs: false, blocked: false, failed: false, follow: false, pointerType: 'mouse', clickTimer: 0, lastTap: 0,
@@ -250,6 +250,7 @@ const Player = (() => {
       S.episodes = [];
       S.epFilter = '';
       el.epSearch.value = '';
+      subCache.clear();
     }
     S.epRange = -1;
 
@@ -273,6 +274,8 @@ const Player = (() => {
     const mediaP = (S.media ? Promise.resolve(S.media) : Store.cached(`detail-${animeId}`, () => AL.getById(animeId))).catch(() => null);
     const epsP = loadEpisodes(animeId);
     const watchP = Kuroto.watch(animeId, ep);
+    const extraP = Kuroto.anivault(animeId, ep);
+    const wait = ms => new Promise(r => setTimeout(r, ms));
 
     mediaP.then(m => {
       if (tok !== S.token || !m) return;
@@ -291,16 +294,27 @@ const Player = (() => {
       setupMediaSession();
     });
 
-    const data = await watchP;
+    // Kuroto comes first. Anivault's sources join the menu when they arrive, and are only waited for when Kuroto has
+    // nothing, is very slow, or lacks what this person picked.
+    const first = await Promise.race([watchP, wait(8000).then(() => extraP).then(d => d || watchP)]);
     if (tok !== S.token) return;
-    S.servers = buildServers(data);
+    S.servers = buildServers(first);
+    if (!S.servers.length) S.servers = buildServers(await extraP);
+    if (tok !== S.token) return;
+    if (!S.servers.length) S.servers = buildServers(await watchP);
+    if (tok !== S.token) return;
     if (!S.servers.length) {
       S.failed = true;
       renderServers();
       setStatus('error', `No servers for episode ${ep}`,
-        data ? "The streaming API didn't return any sources for this episode." : "Couldn't reach the streaming API. Check your connection and retry.",
+        first ? "The streaming API didn't return any sources for this episode." : "Couldn't reach the streaming API. Check your connection and retry.",
         [{ act: 'retry', label: 'Retry', primary: true }]);
       return;
+    }
+    if (/^anivault/i.test(Store.prefs.preferred[S.lang]) || !S.servers.some(s => s.lang === S.lang)) {
+      const more = await Promise.race([extraP, wait(6000)]);
+      if (tok !== S.token) return;
+      S.servers.push(...newServers(more));
     }
     if (!S.servers.some(s => s.lang === S.lang)) S.lang = S.lang === 'sub' ? 'dub' : 'sub';
     S.subsVisible = !!Store.prefs.subsOn[S.lang];
@@ -309,10 +323,16 @@ const Player = (() => {
     setStatus('loading', `Loading episode ${ep}`, '');
     runHealthChecks(tok);
 
+    [watchP, extraP].forEach(p => p.then(d => { if (tok === S.token) addServers(d, tok); }));
+    begin(tok);
+  }
+
+  // Start the best source for this episode, where it was left.
+  async function begin(tok) {
     const pick = await pickServer(tok, S.lang);
     if (tok !== S.token) return;
     if (!pick) { allFailed(); return; }
-    const saved = Store.epProgress(animeId, ep);
+    const saved = Store.epProgress(S.animeId, S.ep);
     // Resume unless barely started or already into the credits.
     const startAt = saved && saved.t > 10 && saved.t < saved.d - Math.min(90, saved.d * 0.1) ? saved.t : 0;
     play(pick, { startAt, resumed: startAt > 0 });
@@ -379,7 +399,7 @@ const Player = (() => {
   function buildServers(data) {
     const out = [];
     if (!data || typeof data !== 'object' || Array.isArray(data)) return out;
-    let n = 0;
+    let n = S.serverId;
     for (const [cat, group] of Object.entries(data)) {
       if (!group || typeof group !== 'object') continue;
       const lang = LANG_OF[cat] || (/dub/i.test(cat) ? 'dub' : 'sub');
@@ -388,13 +408,31 @@ const Player = (() => {
         if (url.startsWith('/e/')) {
           const payload = Kuroto.decode(url);
           if (!payload) continue;
-          out.push({ id: 's' + n++, kind: 'native', lang, cat, name, label: name, tag: TAG_OF[cat] || 'Direct', payload, stream: Kuroto.abs(payload.stream), health: 'pending', reason: '' });
+          out.push({ id: 's' + n++, kind: 'native', lang, cat, name, label: name, tag: TAG_OF[cat] || 'Direct', payload, stream: Kuroto.abs(payload.stream), health: payload.type === 'mp4' ? 'unknown' : 'pending', reason: '' });
         } else if (/^https:\/\//i.test(url)) {
           out.push({ id: 's' + n++, kind: 'embed', lang, cat, name, label: name, tag: 'Embed', url, bridge: bridgeOf(url), health: 'unknown', reason: '' });
         }
       }
     }
+    S.serverId = n;
     return out;
+  }
+
+  const newServers = data => buildServers(data).filter(s => !S.servers.some(x => x.lang === s.lang && x.name === s.name && x.cat === s.cat));
+
+  // Sources that arrive after the first ones.
+  function addServers(data, tok) {
+    const more = newServers(data);
+    if (!more.length) return;
+    S.servers.push(...more);
+    renderLang();
+    renderServers();
+    runHealthChecks(tok);
+    if (S.failed && more.some(s => s.lang === S.lang)) {
+      S.failed = false;
+      setStatus('loading', `Loading episode ${S.ep}`, '');
+      begin(tok);
+    }
   }
 
   function ordered(lang) {
@@ -402,7 +440,7 @@ const Player = (() => {
     const rank = s => {
       if (S.follow && room && !canFollow(s)) return 50;
       if (pref && s.name.toLowerCase() === pref && s.health !== 'dead') return -1;
-      if (s.kind === 'native') return 0;
+      if (s.kind === 'native') return !/^anivault/i.test(s.name) ? 0 : s.payload.type === 'mp4' ? 2 : 1;
       const name = s.name.toLowerCase();
       const hit = EMBED_RANK.find(([k]) => name.includes(k));
       return 10 + (hit ? hit[1] : 3);
@@ -448,7 +486,8 @@ const Player = (() => {
   }
 
   function runHealthChecks(tok) {
-    for (const s of S.servers.filter(x => x.kind === 'native')) {
+    for (const s of S.servers.filter(x => x.kind === 'native' && x.health === 'pending' && !x.checking)) {
+      s.checking = true;
       checkNative(s.stream).then(r => {
         if (tok !== S.token || s.health !== 'pending') return;
         if (r.ok && s.lang === 'dub' && r.audio.length && !r.audio.some(isEnglish)) {
@@ -542,13 +581,13 @@ const Player = (() => {
     S.marks = { intro: parseMark(s.payload.intro), outro: parseMark(s.payload.outro) };
     el.root.classList.toggle('has-marks', !!(S.marks.intro || S.marks.outro));
     setStatus('loading', `Loading episode ${S.ep}`, '');
-    loadSubtitles(s.payload.subs, ptok);
+    loadSubtitles(s.payload.subs);
     applyMediaPrefs();
     if (opts.resumed) showResume(S.startAt);
 
     S.timers.startup = setTimeout(() => { if (ptok === S.playToken) fail(s, 'timeout'); }, 25000);
     const v = el.video;
-    if (window.Hls && Hls.isSupported()) {
+    if (window.Hls && Hls.isSupported() && s.payload.type !== 'mp4') {
       const policy = (ttfb, total, retries) => ({
         default: {
           maxTimeToFirstByteMs: ttfb, maxLoadTimeMs: total,
@@ -578,7 +617,7 @@ const Player = (() => {
       hls.on(Hls.Events.ERROR, (_, d) => onHlsError(s, d, ptok));
       hls.loadSource(s.stream);
       hls.attachMedia(v);
-    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+    } else if (s.payload.type === 'mp4' || v.canPlayType('application/vnd.apple.mpegurl')) {
       v.src = s.stream;
       v.addEventListener('loadedmetadata', () => {
         if (ptok !== S.playToken) return;
@@ -707,6 +746,10 @@ const Player = (() => {
     S.cues = [];
     S.subTracks = [];
     S.subIdx = -1;
+    S.subWait = false;
+    S.subCheck = null;
+    S.subCtrl?.abort();
+    S.subLoads.clear();
     S.subKey = '';
     S.embedTime = null;
     S.embedReady = false;
@@ -765,7 +808,7 @@ const Player = (() => {
     Store.setPref('lang', lang);
     S.lang = lang;
     S.subsVisible = !!Store.prefs.subsOn[lang];
-    if (S.subsVisible && S.subIdx < 0 && S.subTracks.length) selectSub(defaultSubIndex(), S.playToken);
+    if (S.subsVisible && S.subIdx < 0 && S.subTracks.length) autoSub();
     renderLang();
     renderCC();
 
@@ -863,41 +906,178 @@ const Player = (() => {
     }
   }
 
-  function loadSubtitles(list, ptok) {
+  // Kuroto calls every track English, whatever is in it. So when tracks share a name, or there is only one, the text
+  // of the files decides: which language, and whether it holds the dialogue or only signs and songs.
+  const UNKNOWN = 'Unknown language';
+  const SIGNS = ' (signs and songs)';
+  const BIG_SUB = 3e6; // some files hold 40 MB of animated signs; only the start of those is read to identify them
+
+  function loadSubtitles(list) {
     const tracks = (Array.isArray(list) ? list : [])
       .filter(t => t && typeof t.url === 'string')
       .map((t, i) => {
         const url = Kuroto.abs(t.url);
-        return { url, base: String(t.label || t.lang || `Track ${i + 1}`), ext: subExt(url), def: !!t.default };
-      });
-    const counts = {};
-    tracks.forEach(t => { counts[t.base] = (counts[t.base] || 0) + 1; });
-    const perKey = {};
-    tracks.forEach(t => {
-      if (counts[t.base] === 1) { t.label = t.base; return; }
-      const key = `${t.base}|${t.ext}`;
-      perKey[key] = (perKey[key] || 0) + 1;
-      const sameExt = tracks.filter(x => x.base === t.base && x.ext === t.ext).length;
-      t.label = `${t.base}${t.ext ? ' · ' + t.ext.toUpperCase() : ''}${sameExt > 1 ? ' ' + perKey[key] : ''}`;
+        const name = String(t.label || t.lang || `Track ${i + 1}`);
+        return { i, url, name, label: name, given: name, ext: subExt(url), def: !!t.default, file: Subs.file(url), full: true, info: null };
+      })
+      .filter(t => t.ext !== 'sup'); // pictures, not text
+    tracks.forEach((t, i) => {
+      t.i = i;
+      t.pending = tracks.length === 1 || tracks.some(x => x !== t && x.given === t.given);
+      t.shared = t.pending && tracks.length > 1;
+      if (t.shared) t.name = t.label = UNKNOWN;
     });
     S.subTracks = tracks;
     S.subIdx = -1;
+    S.subWait = false;
+    S.subCheck = null;
+    S.subCtrl = new AbortController();
     S.cues = [];
     renderCC();
-    if (tracks.length && S.subsVisible) selectSub(defaultSubIndex(), ptok);
+    if (tracks.length && S.subsVisible) autoSub();
   }
 
-  function defaultSubIndex() {
-    const t = S.subTracks;
-    if (!t.length) return -1;
-    const saved = Store.prefs.subLabel;
-    let i = saved ? t.findIndex(x => x.label === saved) : -1;
-    if (i < 0) i = t.findIndex(x => x.def);
-    if (i < 0) i = t.findIndex(x => x.ext === 'srt' || x.ext === 'vtt');
-    return i < 0 ? 0 : i;
+  async function readSub(track, whole) {
+    const ctrl = new AbortController(), outer = S.subCtrl.signal;
+    const stop = () => ctrl.abort();
+    const timer = setTimeout(stop, whole ? 120000 : 30000);
+    outer.addEventListener('abort', stop, { once: true });
+    try {
+      const res = await fetch(track.url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error('load');
+      const max = whole || !res.body ? Infinity : +res.headers.get('content-length') > BIG_SUB ? BIG_SUB / 6 : BIG_SUB;
+      let text = '', size = 0, partial = false;
+      if (max === Infinity) text = await res.text();
+      else {
+        const reader = res.body.getReader(), dec = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += dec.decode(value, { stream: true });
+          size += value.length;
+          if (size > max) { partial = true; reader.cancel().catch(() => {}); break; }
+        }
+      }
+      const cues = Subs.parse(text.replace(/^\uFEFF/, ''), track.ext ? '.' + track.ext : '');
+      return { cues, partial, ...Subs.inspect(cues) };
+    } finally {
+      clearTimeout(timer);
+      outer.removeEventListener('abort', stop);
+    }
   }
 
-  async function selectSub(i, ptok = S.playToken) {
+  // The HD servers list the same files on different hosts, so what was read is kept by path.
+  function loadSub(track, whole) {
+    const key = track.file.path || track.url;
+    const had = subCache.get(key);
+    if (had && !(whole && had.partial)) return Promise.resolve(had);
+    const id = key + (whole ? '|whole' : '');
+    if (!S.subLoads.has(id)) {
+      const loads = S.subLoads, ptok = S.playToken;
+      const p = readSub(track, whole).then(info => { subCache.set(key, info); return info; })
+        .finally(() => { if (ptok === S.playToken) loads.delete(id); });
+      loads.set(id, p);
+    }
+    return S.subLoads.get(id);
+  }
+
+  // Reads the tracks whose names can't be trusted, the likely English ones first. Runs once per source.
+  function checkSubs() {
+    if (S.subCheck) return;
+    const ptok = S.playToken;
+    const todo = S.subTracks.filter(t => t.pending).sort((a, b) => !likely(a, 'English') - !likely(b, 'English') || a.i - b.i);
+    const worker = async () => {
+      for (let t; ptok === S.playToken && (t = todo.shift());) {
+        const info = await loadSub(t).catch(() => null);
+        if (ptok !== S.playToken) return;
+        settleSub(t, info);
+      }
+    };
+    S.subCheck = Promise.all([worker(), worker(), worker(), worker()]);
+  }
+
+  function settleSub(t, info) {
+    t.pending = false;
+    if (info) t.info = info;
+    nameSubs();
+    pickSub();
+    refreshMenu();
+  }
+
+  const likely = (t, name) => !t.file.lang || Subs.NAMES[t.file.lang] === name;
+  const baseName = name => name.replace(/ \(.*$/, '');
+
+  // Best first: dialogue before captions, a release's own tracks before the unnumbered file, which is machine made.
+  const subRank = t => [t.info?.partial, t.info?.cc, t.shared && !t.file.no, !t.def].reduce((n, x) => n * 2 + (x ? 1 : 0), 0) * 1000 + (t.file.no || t.i);
+
+  function nameSubs() {
+    const known = S.subTracks.filter(t => t.info);
+    const minutes = Math.max(...known.map(t => t.info.end)) / 60, lines = Math.max(...known.map(t => t.info.lines));
+    for (const t of known) {
+      const { info } = t;
+      const lang = Subs.NAMES[info.lang];
+      t.full = !info.partial && info.minutes >= minutes * 0.5 && info.lines >= lines * 0.3 && info.lines >= 15;
+      if (!t.shared && (!lang || lang === baseName(t.given))) { t.name = t.given; t.full = true; continue; }
+      t.name = (lang || UNKNOWN) + (info.partial ? ' (very large file)' : !t.full && info.lines + info.cues.length ? SIGNS : info.cc ? ' (CC)' : '');
+    }
+    const seen = new Map(), count = {};
+    const order = [...S.subTracks].sort((a, b) => (b.i === S.subIdx) - (a.i === S.subIdx) || subRank(a) - subRank(b));
+    for (const t of order) {
+      const sig = t.shared && t.info && !t.info.partial ? `${t.name}|${t.info.sig}` : '';
+      t.same = !!sig && seen.has(sig);
+      if (sig) seen.set(sig, t);
+    }
+    for (const t of [...S.subTracks].sort((a, b) => subRank(a) - subRank(b))) {
+      if (t.same || t.pending) continue;
+      count[t.name] = (count[t.name] || 0) + 1;
+      t.label = t.name + (count[t.name] > 1 ? ` ${count[t.name]}` : '');
+    }
+  }
+
+  // English first, then by name, with the unidentified ones last.
+  function subList() {
+    const group = t => (baseName(t.name) === 'English' ? 0 : t.name.startsWith(UNKNOWN) ? 2 : 1);
+    return S.subTracks.filter(t => !t.same && !(t.pending && t.shared))
+      .sort((a, b) => group(a) - group(b) || baseName(a.name).localeCompare(baseName(b.name)) || !a.full - !b.full || a.name.localeCompare(b.name) || subRank(a) - subRank(b));
+  }
+
+  function autoSub() {
+    S.subWait = Date.now();
+    const ptok = S.playToken;
+    checkSubs();
+    if (S.subTracks.some(t => t.pending)) setTimeout(() => { if (ptok === S.playToken) pickSub(); }, 6000);
+    pickSub();
+    renderCC();
+  }
+
+  // Turns on the wanted track as soon as it is certain: the saved choice, else English dialogue. Until then nothing
+  // shows, so a wrong one never does.
+  function pickSub() {
+    if (!S.subWait) return;
+    // Before tracks were identified, choices were saved as "English · ASS 4", which says nothing about the track.
+    const saved = Store.prefs.subLabel.replace(/ · [A-Z0-9]+( \d+)?$/, '');
+    const pending = S.subTracks.filter(t => t.pending);
+    const late = Date.now() - S.subWait >= 5900;
+    const ready = subList().filter(t => !t.pending).sort((a, b) => subRank(a) - subRank(b));
+    const find = want => {
+      const name = want.replace(/ \d+$/, ''), base = baseName(name), signs = name.endsWith(SIGNS);
+      if (pending.some(t => likely(t, base) || want !== name) && !late) return null;
+      const same = ready.filter(t => baseName(t.name) === base && (signs ? t.name.endsWith(SIGNS) : t.full));
+      return ready.find(t => t.label === want) || same.find(t => t.name === name) || same[0] || null;
+    };
+    let pick = saved && !saved.startsWith(UNKNOWN) ? find(saved) : null;
+    if (!pick && pending.length && saved && saved !== 'English' && !(late && baseName(saved) === 'English')) return;
+    pick = pick || find('English') || ready.find(t => t.full && isEnglish({ name: t.name }));
+    if (pick && (!pending.length || late || !pending.some(t => likely(t, baseName(pick.name))))) { selectSub(pick.i); return; }
+    if (pending.length) return;
+    S.subWait = false;
+    renderCC();
+    toast(ready.some(t => t.info || !t.shared) ? 'No English subtitles on this source. Settings has the others.' : 'Subtitles failed to load on this source');
+  }
+
+  async function selectSub(i) {
+    const ptok = S.playToken;
+    S.subWait = false;
     S.subIdx = i;
     S.cues = [];
     S.subKey = '';
@@ -905,28 +1085,23 @@ const Player = (() => {
     refreshMenu();
     const track = S.subTracks[i];
     if (!track) return;
-    if (!subCache.has(track.url)) {
-      subCache.set(track.url, fetchText(track.url, 15000).then(text => {
-        if (text == null) throw new Error('load');
-        return Subs.parse(text, track.ext ? '.' + track.ext : '');
-      }));
-    }
     try {
-      const cues = await subCache.get(track.url);
-      if (ptok !== S.playToken || S.subIdx !== i) return;
-      S.cues = cues;
+      const info = await loadSub(track, true);
+      if (ptok !== S.playToken) return;
+      if (track.info !== info && (track.shared || track.info)) { track.info = info; nameSubs(); refreshMenu(); }
+      if (S.subIdx !== i) return;
+      S.cues = info.cues;
       S.subKey = '';
-      if (!cues.length) toast('That subtitle track is empty');
+      if (!info.cues.length) toast('That subtitle track is empty');
     } catch {
-      subCache.delete(track.url);
-      if (ptok === S.playToken && S.subIdx === i) toast('Subtitles failed to load — try another track');
+      if (ptok === S.playToken && S.subIdx === i) toast('Subtitles failed to load. Try another track.');
     }
   }
 
   function setSubsVisible(on) {
     S.subsVisible = on;
     Store.setPref('subsOn', { ...Store.prefs.subsOn, [S.lang]: on });
-    if (on && S.subIdx < 0 && S.subTracks.length) selectSub(defaultSubIndex());
+    if (on && S.subIdx < 0 && S.subTracks.length) autoSub();
     S.subKey = '';
     renderCC();
     refreshMenu();
@@ -1277,7 +1452,7 @@ const Player = (() => {
     const opt = (attrs, label, on) =>
       `<button class="kp-mi kp-opt ${on ? 'on' : ''}" ${attrs}>${ic(on ? 'radio_button_checked' : 'radio_button_unchecked')}<span>${esc(label)}</span></button>`;
     const head = title => `<button class="kp-mi kp-mi-back" data-menu="main">${ic('chevron_left')}<span>${title}</span></button>`;
-    const subLabel = !S.subTracks.length ? 'None' : !S.subsVisible || S.subIdx < 0 ? 'Off' : S.subTracks[S.subIdx]?.label || 'On';
+    const subLabel = !S.subTracks.length ? 'None' : S.subsVisible && S.subWait ? 'Checking languages…' : !S.subsVisible || S.subIdx < 0 ? 'Off' : S.subTracks[S.subIdx]?.label || 'On';
     const audio = audioTracks();
     const curAudio = S.hls ? S.hls.audioTrack : audio.findIndex((t, i) => el.video.audioTracks?.[i]?.enabled);
     let html = '';
@@ -1293,8 +1468,9 @@ const Player = (() => {
         html = head('Audio') + audio.map(t => opt(`data-audio="${t.i}"`, t.name || t.lang || `Track ${t.i + 1}`, t.i === curAudio)).join('');
         break;
       case 'subs':
-        html = head('Subtitles') + opt('data-sub="-1"', 'Off', !S.subsVisible || S.subIdx < 0) +
-          S.subTracks.map((t, i) => opt(`data-sub="${i}"`, t.label, S.subsVisible && i === S.subIdx)).join('');
+        html = head('Subtitles') + opt('data-sub="-1"', 'Off', !S.subsVisible || (S.subIdx < 0 && !S.subWait)) +
+          subList().map(t => opt(`data-sub="${t.i}"`, t.label, S.subsVisible && t.i === S.subIdx)).join('') +
+          (S.subTracks.some(t => t.pending && t.shared) ? '<div class="kp-empty">Checking languages…</div>' : '');
         break;
       case 'size':
         html = head('Subtitle size') + SUB_SIZES.map(([k, l]) => opt(`data-size="${k}"`, l, Store.prefs.subSize === k)).join('') +
@@ -1324,13 +1500,14 @@ const Player = (() => {
     if (!b) return;
     e.stopPropagation();
     const d = b.dataset;
-    if (d.menu) { S.menu = d.menu; refreshMenu(); return; }
+    if (d.menu) { S.menu = d.menu; if (d.menu === 'subs') checkSubs(); refreshMenu(); return; }
     if (d.q != null) { setQuality(+d.q); return; }
     if (d.audio != null) { setAudio(+d.audio); return; }
     if (d.sub != null) {
       const i = +d.sub;
       if (i < 0) { setSubsVisible(false); return; }
-      Store.setPref('subLabel', S.subTracks[i]?.label || '');
+      const { label } = S.subTracks[i];
+      Store.setPref('subLabel', label.startsWith(UNKNOWN) ? '' : label);
       if (!S.subsVisible) { S.subsVisible = true; Store.setPref('subsOn', { ...Store.prefs.subsOn, [S.lang]: true }); }
       selectSub(i);
       return;
